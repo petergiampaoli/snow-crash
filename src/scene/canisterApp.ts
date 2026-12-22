@@ -12,56 +12,41 @@ import {
   type Quat,
   type Vec3,
 } from '../gl/math';
-import { buildCylinder, buildHalf, buildSphere, type MeshData } from '../gl/geometry';
+import { buildCapsule, buildCapsuleHalf, type MeshData } from '../gl/geometry';
 import {
+  FULL_FRAG,
+  FULL_VERT,
   GLASS_FRAG,
   GLASS_VERT,
   LIQUID_FRAG,
   LIQUID_VERT,
-  SOLID_FRAG,
-  SOLID_VERT,
   SPILL_FRAG,
   SPILL_VERT,
 } from '../gl/shaders';
 import { makeTileCanvas } from '../qr/tiles';
 import { HOLD_BREAK_SECONDS } from '../state';
 
-// ---- proportions: half-height slender vial -------------------------------
-const GLASS_R = 0.36;
-const GLASS_H = 1.7;
+// ---- proportions: glowing green capsule (matches reference) --------------
+const SHELL_R = 0.55;
+const SHELL_H = 1.9;
+const CORE_R = 0.5;
+const CORE_H = 1.8;
 const CRACK_Y = -0.15;
-const CAP_R = 0.375;
-const CAP_H = 0.15;
-const CAP_Y = 0.925;
-const KNOB_R = 0.19;
-const KNOB_H = 0.07;
-const KNOB_Y = 1.005;
-const SEAM_R = 0.353;
-const SEAM_Y = 0.82;
 const SPILL_COUNT = 64;
-
-// zero-g liquid blobs (lava lamp)
-const BLOB_R = 0.27;
-const BLOB_YSCALE = 0.66;
-const DROP1_R = 0.105;
-const DROP1_YSCALE = 1.15;
-const DROP2_R = 0.075;
-const DROP2_YSCALE = 0.9;
-const DROP1_AXIS: Vec3 = [0.55, 0.77, 0.32];
-const DROP2_AXIS: Vec3 = [0.3, -0.6, 0.74];
 
 const CAM_Y = -0.12;
 const CAM_Z = 4.8;
 const FOV = (42 * Math.PI) / 180;
 
+const IDLE_TILT = (33 * Math.PI) / 180;
+const IDLE_AXIAL = 0.45; // rad/s, slow rotation about the capsule's own axis
+
+const PIXEL_MIN_W = 240; // scene renders at >= this width, then upscaled
+
 const GLYPHS =
   'アイウエオカキクケコサシスセソタチツテトナニヌネノ0123456789ABCDEFXZ<>=+*#$%&';
 
 const LIGHT_DIR: Vec3 = [0.537, 0.715, 0.447];
-const METAL: Vec3 = [0.49, 0.55, 0.6];
-const METAL_DARK: Vec3 = [0.36, 0.42, 0.47];
-const SEAM_GREEN: Vec3 = [0.25, 1.0, 0.6];
-const NONE: Vec3 = [0, 0, 0];
 
 interface GpuMesh {
   vao: WebGLVertexArrayObject;
@@ -73,13 +58,18 @@ export interface CanisterApp {
 }
 
 export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void): CanisterApp {
-  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
   if (!gl) throw new Error('WebGL2 is not supported by this browser');
 
   const buffers: WebGLBuffer[] = [];
   const vaos: WebGLVertexArrayObject[] = [];
   const programs: WebGLProgram[] = [];
   const textures: WebGLTexture[] = [];
+  let fbo: WebGLFramebuffer | null = null;
+  let fboTex: WebGLTexture | null = null;
+  let fboDepth: WebGLRenderbuffer | null = null;
+  let fboW = 0;
+  let fboH = 0;
 
   // ---- GL helpers -------------------------------------------------------
 
@@ -177,12 +167,6 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
   // ---- programs ---------------------------------------------------------
 
-  const solidP = createProgram(SOLID_VERT, SOLID_FRAG);
-  const uSolid = getUniforms(solidP, [
-    'uMVP', 'uModel', 'uLightDir', 'uCamPos', 'uBaseColor', 'uEmissive',
-    'uSpecStrength', 'uShininess', 'uOpacity',
-  ]);
-
   const liquidP = createProgram(LIQUID_VERT, LIQUID_FRAG);
   const uLiquid = getUniforms(liquidP, [
     'uMVP', 'uModel', 'uTime', 'uScroll', 'uAgitation', 'uLightDir', 'uTex',
@@ -194,61 +178,31 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const spillP = createProgram(SPILL_VERT, SPILL_FRAG);
   const uSpill = getUniforms(spillP, ['uMVP', 'uTex', 'uOpacity']);
 
+  const fullP = createProgram(FULL_VERT, FULL_FRAG);
+  const uFull = getUniforms(fullP, ['uTex']);
+
   // ---- geometry ---------------------------------------------------------
 
-  const blobGeo = buildSphere(BLOB_R, 16, 24, BLOB_YSCALE);
-  const blobMesh = uploadMesh(blobGeo, [
-    { loc: 0, size: 3, data: blobGeo.positions },
-    { loc: 1, size: 3, data: blobGeo.normals },
-    { loc: 2, size: 2, data: blobGeo.uvs },
+  const coreGeo = buildCapsule(CORE_R, CORE_H, 48, 36);
+  const coreMesh = uploadMesh(coreGeo, [
+    { loc: 0, size: 3, data: coreGeo.positions },
+    { loc: 1, size: 3, data: coreGeo.normals },
+    { loc: 2, size: 2, data: coreGeo.uvs },
   ]);
 
-  const drop1Geo = buildSphere(DROP1_R, 12, 18, DROP1_YSCALE);
-  const drop1Mesh = uploadMesh(drop1Geo, [
-    { loc: 0, size: 3, data: drop1Geo.positions },
-    { loc: 1, size: 3, data: drop1Geo.normals },
-    { loc: 2, size: 2, data: drop1Geo.uvs },
+  const shellGeo = buildCapsule(SHELL_R, SHELL_H, 48, 36);
+  const shellMesh = uploadMesh(shellGeo, [
+    { loc: 0, size: 3, data: shellGeo.positions },
+    { loc: 1, size: 3, data: shellGeo.normals },
   ]);
 
-  const drop2Geo = buildSphere(DROP2_R, 12, 18, DROP2_YSCALE);
-  const drop2Mesh = uploadMesh(drop2Geo, [
-    { loc: 0, size: 3, data: drop2Geo.positions },
-    { loc: 1, size: 3, data: drop2Geo.normals },
-    { loc: 2, size: 2, data: drop2Geo.uvs },
-  ]);
-
-  const glassGeo = buildCylinder(GLASS_R, GLASS_H, 48);
-  const glassMesh = uploadMesh(glassGeo, [
-    { loc: 0, size: 3, data: glassGeo.positions },
-    { loc: 1, size: 3, data: glassGeo.normals },
-  ]);
-
-  const capGeo = buildCylinder(CAP_R, CAP_H, 40, { caps: true });
-  const capTop = uploadMesh(capGeo, [
-    { loc: 0, size: 3, data: capGeo.positions },
-    { loc: 1, size: 3, data: capGeo.normals },
-  ]);
-  const capBottom = capTop;
-
-  const knobGeo = buildCylinder(KNOB_R, KNOB_H, 24, { caps: true });
-  const knobTop = uploadMesh(knobGeo, [
-    { loc: 0, size: 3, data: knobGeo.positions },
-    { loc: 1, size: 3, data: knobGeo.normals },
-  ]);
-
-  const seamGeo = buildCylinder(SEAM_R, 0.018, 48);
-  const seamMesh = uploadMesh(seamGeo, [
-    { loc: 0, size: 3, data: seamGeo.positions },
-    { loc: 1, size: 3, data: seamGeo.normals },
-  ]);
-
-  const halfTopGeo = buildHalf(GLASS_R, CRACK_Y, true, 48, GLASS_H / 2);
+  const halfTopGeo = buildCapsuleHalf(SHELL_R, SHELL_H, CRACK_Y, true);
   const halfTopMesh = uploadMesh(halfTopGeo, [
     { loc: 0, size: 3, data: halfTopGeo.positions },
     { loc: 1, size: 3, data: halfTopGeo.normals },
   ]);
 
-  const halfBottomGeo = buildHalf(GLASS_R, CRACK_Y, false, 48, -GLASS_H / 2);
+  const halfBottomGeo = buildCapsuleHalf(SHELL_R, SHELL_H, CRACK_Y, false);
   const halfBottomMesh = uploadMesh(halfBottomGeo, [
     { loc: 0, size: 3, data: halfBottomGeo.positions },
     { loc: 1, size: 3, data: halfBottomGeo.normals },
@@ -336,11 +290,68 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   gl.bindVertexArray(null);
   vaos.push(spillVao);
 
-  // ---- interaction state ------------------------------------------------
+  // ---- pixel-blit fullscreen quad ---------------------------------------
 
-  // canister rests tilted 33 degrees, slowly spinning about its own axis
-  const IDLE_TILT = (33 * Math.PI) / 180;
-  const IDLE_AXIAL = 0.45; // rad/s
+  const fullPos = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
+  const fullUV = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
+  const fullIdx = new Uint16Array([0, 1, 2, 0, 2, 3]);
+
+  const fullVao = gl.createVertexArray();
+  if (!fullVao) throw new Error('Failed to create fullscreen VAO');
+  gl.bindVertexArray(fullVao);
+  createBuffer(fullPos);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  createBuffer(fullUV);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+  const fullIb = gl.createBuffer();
+  if (!fullIb) throw new Error('Failed to create fullscreen index buffer');
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, fullIb);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, fullIdx, gl.STATIC_DRAW);
+  buffers.push(fullIb);
+  gl.bindVertexArray(null);
+  vaos.push(fullVao);
+
+  // ---- low-res framebuffer for the pixelated look ------------------------
+
+  const ensureFbo = () => {
+    const scale = Math.max(PIXEL_MIN_W / canvas.width, 0.3);
+    const w = Math.max(1, Math.floor(canvas.width * scale));
+    const h = Math.max(1, Math.floor(canvas.height * scale));
+    if (w === fboW && h === fboH && fbo) return;
+
+    if (fboTex) gl.deleteTexture(fboTex);
+    if (fboDepth) gl.deleteRenderbuffer(fboDepth);
+    if (fbo) gl.deleteFramebuffer(fbo);
+
+    fbo = gl.createFramebuffer();
+    fboTex = gl.createTexture();
+    fboDepth = gl.createRenderbuffer();
+    if (!fbo || !fboTex || !fboDepth) throw new Error('Failed to create pixel framebuffer');
+
+    gl.bindTexture(gl.TEXTURE_2D, fboTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    gl.bindRenderbuffer(gl.RENDERBUFFER, fboDepth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, fboDepth);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      throw new Error('Pixel framebuffer incomplete');
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    fboW = w;
+    fboH = h;
+  };
+
+  // ---- interaction state ------------------------------------------------
 
   const spinQuat: Quat = [0, 0, 0, 1];
   quatFromAxisAngle(spinQuat, [1, 0, 0], IDLE_TILT);
@@ -349,6 +360,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const shakeP: Vec3 = [0, 0, 0];
   const shakeR: Vec3 = [0, 0, 0];
   const camPos: Vec3 = [0, CAM_Y, CAM_Z];
+  const crackWorld: Vec3 = [0, CRACK_Y, 0];
 
   let held = false;
   let holdTime = 0;
@@ -360,19 +372,6 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   let agitation = 0;
   let lastX = 0;
   let lastY = 0;
-
-  // liquid blob state (canister-local, zero-g drift)
-  const tiltVec: Vec3 = [0, 0, 0];
-  const tiltVel: Vec3 = [0, 0, 0];
-  const blobOffset: Vec3 = [0, 0.02, 0];
-  const blobOffVel: Vec3 = [0, 0, 0];
-  const drop1Pos: Vec3 = [0.15, 0.12, 0.06];
-  const drop1Vel: Vec3 = [0, 0, 0];
-  const drop2Pos: Vec3 = [-0.13, -0.14, -0.09];
-  const drop2Vel: Vec3 = [0, 0, 0];
-  const tmpV2: Vec3 = [0, 0, 0];
-  const conjQ: Quat = [0, 0, 0, 1];
-  const crackWorld: Vec3 = [0, CRACK_Y, 0];
 
   const easeOut = (x: number) => 1 - Math.pow(1 - Math.min(Math.max(x, 0), 1), 3);
 
@@ -429,6 +428,8 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     const h = canvas.clientHeight || window.innerHeight;
     canvas.width = Math.floor(w * dpr);
     canvas.height = Math.floor(h * dpr);
+    fboW = 0;
+    fboH = 0;
   };
   resize();
   window.addEventListener('resize', resize);
@@ -443,7 +444,6 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const objM = new Float32Array(16);
   const tmpA = new Float32Array(16);
   const tmpB = new Float32Array(16);
-  const sloshM = new Float32Array(16);
   const tmpQ: Quat = [0, 0, 0, 1];
 
   // ---- update -----------------------------------------------------------
@@ -467,7 +467,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       quatNormalize(spinQuat);
     }
 
-    // slow idle rotation about the canister's own long axis (local Y)
+    // slow idle rotation about the capsule's own long axis
     quatFromAxisAngle(tmpQ, [0, 1, 0], IDLE_AXIAL * dt);
     const nextAxial: Quat = [0, 0, 0, 1];
     quatMultiply(nextAxial, spinQuat, tmpQ);
@@ -479,108 +479,6 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
     bob[1] = broken ? 0 : Math.sin(t * 0.7) * 0.07;
 
-    // zero-g lava-lamp liquid: blobs float and drift lazily inside the
-    // glass, only sluggishly following the canister's spin (viscous lag)
-    if (!broken) {
-      conjQ[0] = -spinQuat[0];
-      conjQ[1] = -spinQuat[1];
-      conjQ[2] = -spinQuat[2];
-      conjQ[3] = spinQuat[3];
-      quatRotateVector(tmpV2, conjQ, omega);
-
-      // main blob: lazy tilt chasing the spin direction with heavy lag
-      const tiltSpring = 2.6;
-      const tiltDamp = 2.2;
-      tiltVel[0] += (tmpV2[0] * 0.22 - tiltVec[0]) * tiltSpring * dt;
-      tiltVel[1] += (tmpV2[1] * 0.22 - tiltVec[1]) * tiltSpring * dt;
-      tiltVel[2] += (tmpV2[2] * 0.22 - tiltVec[2]) * tiltSpring * dt;
-      const td = Math.exp(-tiltDamp * dt);
-      tiltVel[0] *= td;
-      tiltVel[1] *= td;
-      tiltVel[2] *= td;
-      tiltVec[0] += tiltVel[0] * dt;
-      tiltVec[1] += tiltVel[1] * dt;
-      tiltVec[2] += tiltVel[2] * dt;
-      const tm = Math.hypot(tiltVec[0], tiltVec[1], tiltVec[2]);
-      if (tm > 0.34) {
-        tiltVec[0] = (tiltVec[0] / tm) * 0.34;
-        tiltVec[1] = (tiltVec[1] / tm) * 0.34;
-        tiltVec[2] = (tiltVec[2] / tm) * 0.34;
-      }
-
-      // main blob: slow wander + spin lag
-      const dtx = Math.sin(t * 0.6 + 2.0) * 0.05 + tmpV2[0] * 0.05;
-      const dty = Math.cos(t * 0.75) * 0.05 + tmpV2[1] * 0.04;
-      const dtz = Math.sin(t * 0.5 + 4.0) * 0.05 + tmpV2[2] * 0.05;
-      blobOffVel[0] += (dtx - blobOffset[0]) * 3.2 * dt;
-      blobOffVel[1] += (dty - blobOffset[1]) * 3.2 * dt;
-      blobOffVel[2] += (dtz - blobOffset[2]) * 3.2 * dt;
-      const bd = Math.exp(-2.4 * dt);
-      blobOffVel[0] *= bd;
-      blobOffVel[1] *= bd;
-      blobOffVel[2] *= bd;
-      blobOffset[0] += blobOffVel[0] * dt;
-      blobOffset[1] += blobOffVel[1] * dt;
-      blobOffset[2] += blobOffVel[2] * dt;
-      const om = Math.hypot(blobOffset[0], blobOffset[1], blobOffset[2]);
-      if (om > 0.045) {
-        blobOffset[0] = (blobOffset[0] / om) * 0.045;
-        blobOffset[1] = (blobOffset[1] / om) * 0.045;
-        blobOffset[2] = (blobOffset[2] / om) * 0.045;
-      }
-
-      // droplet 1: independent wander + spin lag
-      const d1x = Math.sin(t * 0.55 + 1.2) * 0.14 + tmpV2[0] * 0.06;
-      const d1y = Math.cos(t * 0.42 + 3.1) * 0.12 + tmpV2[1] * 0.05;
-      const d1z = Math.sin(t * 0.63 + 5.0) * 0.13 + tmpV2[2] * 0.06;
-      drop1Vel[0] += (d1x - drop1Pos[0]) * 2.4 * dt;
-      drop1Vel[1] += (d1y - drop1Pos[1]) * 2.4 * dt;
-      drop1Vel[2] += (d1z - drop1Pos[2]) * 2.4 * dt;
-      const dd1 = Math.exp(-1.9 * dt);
-      drop1Vel[0] *= dd1;
-      drop1Vel[1] *= dd1;
-      drop1Vel[2] *= dd1;
-      drop1Pos[0] += drop1Vel[0] * dt;
-      drop1Pos[1] += drop1Vel[1] * dt;
-      drop1Pos[2] += drop1Vel[2] * dt;
-      const d1m = Math.hypot(drop1Pos[0], drop1Pos[1], drop1Pos[2]);
-      if (d1m > 0.2) {
-        drop1Pos[0] = (drop1Pos[0] / d1m) * 0.2;
-        drop1Pos[1] = (drop1Pos[1] / d1m) * 0.2;
-        drop1Pos[2] = (drop1Pos[2] / d1m) * 0.2;
-      }
-
-      // droplet 2: independent wander + spin lag
-      const d2x = Math.sin(t * 0.47 + 4.4) * 0.13 + tmpV2[0] * 0.06;
-      const d2y = Math.cos(t * 0.58 + 1.7) * 0.12 + tmpV2[1] * 0.05;
-      const d2z = Math.sin(t * 0.71 + 2.2) * 0.13 + tmpV2[2] * 0.06;
-      drop2Vel[0] += (d2x - drop2Pos[0]) * 2.4 * dt;
-      drop2Vel[1] += (d2y - drop2Pos[1]) * 2.4 * dt;
-      drop2Vel[2] += (d2z - drop2Pos[2]) * 2.4 * dt;
-      const dd2 = Math.exp(-1.9 * dt);
-      drop2Vel[0] *= dd2;
-      drop2Vel[1] *= dd2;
-      drop2Vel[2] *= dd2;
-      drop2Pos[0] += drop2Vel[0] * dt;
-      drop2Pos[1] += drop2Vel[1] * dt;
-      drop2Pos[2] += drop2Vel[2] * dt;
-      const d2m = Math.hypot(drop2Pos[0], drop2Pos[1], drop2Pos[2]);
-      if (d2m > 0.2) {
-        drop2Pos[0] = (drop2Pos[0] / d2m) * 0.2;
-        drop2Pos[1] = (drop2Pos[1] / d2m) * 0.2;
-        drop2Pos[2] = (drop2Pos[2] / d2m) * 0.2;
-      }
-
-      agitation = Math.min(
-        1.2,
-        1.5 *
-          (Math.hypot(blobOffVel[0], blobOffVel[1], blobOffVel[2]) + tm * 0.5) +
-          0.1 * Math.hypot(omega[0], omega[1], omega[2]),
-      );
-    } else {
-      agitation = Math.max(0, agitation - dt * 4);
-    }
-
     // pressure + escalating shake
     if (held && !broken) {
       holdTime += dt;
@@ -590,7 +488,6 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
         breakT = 0;
         held = false;
         canvas.style.cursor = 'default';
-        // freeze the crack's world position for the spill
         quatRotateVector(crackWorld, spinQuat, [0, CRACK_Y, 0]);
         onBreak();
       }
@@ -608,6 +505,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     shakeR[2] = Math.sin(t * 103.1) * amp * 1.7;
 
     scroll += dt * 0.006;
+    agitation = Math.min(1, 0.05 + 0.12 * Math.hypot(omega[0], omega[1], omega[2]) + pressure * 0.3);
 
     if (broken) {
       breakT += dt;
@@ -639,42 +537,14 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
   // ---- render -----------------------------------------------------------
 
-  const drawSolidMesh = (
-    mesh: GpuMesh,
-    offset: Vec3,
-    rotation: Vec3 | null,
-    base: Vec3,
-    emissive: Vec3,
-    spec: number,
-    shininess: number,
-    opacity: number,
-  ) => {
-    if (rotation) {
-      mat4Translation(tmpA, offset);
-      mat4FromEuler(tmpB, rotation[0], rotation[1], rotation[2]);
-      mat4Multiply(tmpA, tmpA, tmpB);
-    } else {
-      mat4Translation(tmpA, offset);
-    }
-    mat4Multiply(objM, world, tmpA);
-    gl.uniformMatrix4fv(uSolid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
-    gl.uniformMatrix4fv(uSolid.uModel, false, objM);
-    gl.uniform3fv(uSolid.uBaseColor, base);
-    gl.uniform3fv(uSolid.uEmissive, emissive);
-    gl.uniform1f(uSolid.uSpecStrength, spec);
-    gl.uniform1f(uSolid.uShininess, shininess);
-    gl.uniform1f(uSolid.uOpacity, opacity);
-    gl.bindVertexArray(mesh.vao);
-    gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
-  };
-
   const render = (t: number) => {
-    const w = canvas.width;
-    const h = canvas.height;
-    gl.viewport(0, 0, w, h);
+    ensureFbo();
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, fboW, fboH);
 
     // crack flash via clear color
-    let cr = 0.008, cg = 0.016, cb = 0.016;
+    let cr = 0.02, cg = 0.027, cb = 0.043;
     if (broken) {
       const f = Math.min(1, Math.exp(-breakT * 28)) * 0.35;
       cr += f * 0.29;
@@ -684,7 +554,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.clearColor(cr, cg, cb, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    mat4Perspective(proj, FOV, w / h, 0.1, 50);
+    mat4Perspective(proj, FOV, fboW / fboH, 0.1, 50);
 
     camPos[0] = 0;
     camPos[1] = CAM_Y;
@@ -710,24 +580,10 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.depthMask(true);
 
     if (!broken) {
-      // main blob tilt: lazy viscous response to spin + organic wobble
-      const tm = Math.hypot(tiltVec[0], tiltVec[1], tiltVec[2]);
-      if (tm < 0.001) {
-        mat4Translation(sloshM, [0, 0, 0]);
-      } else {
-        quatFromAxisAngle(tmpQ, [tiltVec[0] / tm, tiltVec[1] / tm, tiltVec[2] / tm], tm);
-        mat4FromQuat(sloshM, tmpQ);
-      }
-      const wx = Math.sin(t * 0.9 + 1.0) * 0.07;
-      const wz = Math.cos(t * 0.7 + 2.5) * 0.07;
-      const wAngle = Math.hypot(wx, wz);
-      if (wAngle > 0.0001) {
-        quatFromAxisAngle(tmpQ, [wx / wAngle, 0, wz / wAngle], wAngle);
-        mat4FromQuat(tmpB, tmpQ);
-        mat4Multiply(sloshM, sloshM, tmpB);
-      }
-
+      // glowing green core filling the capsule
       gl.useProgram(liquidP);
+      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, world));
+      gl.uniformMatrix4fv(uLiquid.uModel, false, world);
       gl.uniform1f(uLiquid.uTime, t);
       gl.uniform1f(uLiquid.uScroll, scroll);
       gl.uniform1f(uLiquid.uAgitation, agitation);
@@ -735,99 +591,57 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glyphTex);
       gl.uniform1i(uLiquid.uTex, 0);
-
-      const drawLiquidMesh = (mesh: GpuMesh, offset: Vec3, rotM: Float32Array) => {
-        mat4Translation(tmpB, offset);
-        mat4Multiply(tmpA, rotM, tmpB);
-        mat4Multiply(objM, world, tmpA);
-        gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
-        gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
-        gl.bindVertexArray(mesh.vao);
-        gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
-      };
-
-      drawLiquidMesh(blobMesh, blobOffset, sloshM);
-
-      // droplet 1: slow tumble + wander
-      quatFromAxisAngle(tmpQ, DROP1_AXIS, t * 0.45);
-      mat4FromQuat(sloshM, tmpQ);
-      drawLiquidMesh(drop1Mesh, drop1Pos, sloshM);
-
-      // droplet 2: slow tumble + wander (opposite sense)
-      quatFromAxisAngle(tmpQ, DROP2_AXIS, t * 0.6);
-      mat4FromQuat(sloshM, tmpQ);
-      drawLiquidMesh(drop2Mesh, drop2Pos, sloshM);
-    }
-
-    gl.useProgram(solidP);
-    gl.uniform3fv(uSolid.uLightDir, LIGHT_DIR);
-    gl.uniform3fv(uSolid.uCamPos, camPos);
-
-    drawSolidMesh(seamMesh, [0, SEAM_Y, 0], null, NONE, SEAM_GREEN, 0, 1, 1);
-    drawSolidMesh(seamMesh, [0, -SEAM_Y, 0], null, NONE, SEAM_GREEN, 0, 1, 1);
-    drawSolidMesh(capTop, [0, CAP_Y, 0], null, METAL, NONE, 0.7, 40, 1);
-    drawSolidMesh(knobTop, [0, KNOB_Y, 0], null, METAL_DARK, NONE, 0.5, 30, 1);
-    drawSolidMesh(capBottom, [0, -CAP_Y, 0], null, METAL, NONE, 0.7, 40, 1);
-    drawSolidMesh(knobTop, [0, -KNOB_Y, 0], null, METAL_DARK, NONE, 0.5, 30, 1);
-
-    // ---- broken halves (semi-transparent shards) ----
-    if (broken) {
-      const k = easeOut(breakT / 0.25);
-      const opacity = 0.62 * (1 - k * 0.75);
-      gl.enable(gl.BLEND);
-
-      drawSolidMesh(
-        halfTopMesh,
-        [0, 0.34 * k, 0],
-        [0.22 * k, 0.3 * k, 0.18 * k],
-        METAL,
-        NONE,
-        0.4,
-        20,
-        opacity,
-      );
-      drawSolidMesh(
-        halfBottomMesh,
-        [0, -0.3 * k, 0],
-        [-0.18 * k, -0.26 * k, -0.14 * k],
-        METAL,
-        NONE,
-        0.4,
-        20,
-        opacity,
-      );
-      // half caps
-      drawSolidMesh(capTop, [0, 0.34 * k + CAP_Y, 0], null, METAL, NONE, 0.7, 40, opacity);
-      drawSolidMesh(knobTop, [0, 0.34 * k + KNOB_Y, 0], null, METAL_DARK, NONE, 0.5, 30, opacity);
-      drawSolidMesh(capBottom, [0, -0.3 * k - CAP_Y, 0], null, METAL, NONE, 0.7, 40, opacity);
-      drawSolidMesh(knobTop, [0, -0.3 * k - KNOB_Y, 0], null, METAL_DARK, NONE, 0.5, 30, opacity);
-
-      gl.disable(gl.BLEND);
+      gl.bindVertexArray(coreMesh.vao);
+      gl.drawElements(gl.TRIANGLES, coreMesh.count, gl.UNSIGNED_SHORT, 0);
     }
 
     // ---- transparent pass ----
-    if (!broken) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
 
+    if (!broken) {
+      // dark green glass shell with cyan rim
       gl.useProgram(glassP);
       gl.uniformMatrix4fv(uGlass.uMVP, false, mat4Multiply(mvp, viewProj, world));
       gl.uniformMatrix4fv(uGlass.uModel, false, world);
       gl.uniform3fv(uGlass.uCamPos, camPos);
-      gl.uniform1f(uGlass.uOpacity, 0.4);
-      gl.bindVertexArray(glassMesh.vao);
-      gl.drawElements(gl.TRIANGLES, glassMesh.count, gl.UNSIGNED_SHORT, 0);
+      gl.uniform1f(uGlass.uOpacity, 0.55);
+      gl.bindVertexArray(shellMesh.vao);
+      gl.drawElements(gl.TRIANGLES, shellMesh.count, gl.UNSIGNED_SHORT, 0);
+    }
 
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
+    if (broken) {
+      // shattered capsule halves
+      const k = easeOut(breakT / 0.25);
+      const opacity = 0.55 * (1 - k * 0.7);
+      gl.useProgram(glassP);
+      gl.uniform3fv(uGlass.uCamPos, camPos);
+      gl.uniform1f(uGlass.uOpacity, opacity);
+
+      // top half
+      mat4Translation(tmpA, [0, 0.34 * k, 0]);
+      mat4FromEuler(tmpB, 0.22 * k, 0.3 * k, 0.18 * k);
+      mat4Multiply(tmpA, tmpA, tmpB);
+      mat4Multiply(objM, world, tmpA);
+      gl.uniformMatrix4fv(uGlass.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+      gl.uniformMatrix4fv(uGlass.uModel, false, objM);
+      gl.bindVertexArray(halfTopMesh.vao);
+      gl.drawElements(gl.TRIANGLES, halfTopMesh.count, gl.UNSIGNED_SHORT, 0);
+
+      // bottom half
+      mat4Translation(tmpA, [0, -0.3 * k, 0]);
+      mat4FromEuler(tmpB, -0.18 * k, -0.26 * k, -0.14 * k);
+      mat4Multiply(tmpA, tmpA, tmpB);
+      mat4Multiply(objM, world, tmpA);
+      gl.uniformMatrix4fv(uGlass.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+      gl.uniformMatrix4fv(uGlass.uModel, false, objM);
+      gl.bindVertexArray(halfBottomMesh.vao);
+      gl.drawElements(gl.TRIANGLES, halfBottomMesh.count, gl.UNSIGNED_SHORT, 0);
     }
 
     if (broken && spillOpacity > 0) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-
+      // QR spill
       gl.useProgram(spillP);
       gl.uniformMatrix4fv(uSpill.uMVP, false, viewProj);
       gl.uniform1f(uSpill.uOpacity, spillOpacity);
@@ -836,10 +650,24 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       gl.uniform1i(uSpill.uTex, 0);
       gl.bindVertexArray(spillVao);
       gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, SPILL_COUNT);
-
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
     }
+
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+
+    // ---- blit the pixelated framebuffer to the screen ----
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.disable(gl.DEPTH_TEST);
+    gl.clearColor(cr, cg, cb, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(fullP);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, fboTex);
+    gl.uniform1i(uFull.uTex, 0);
+    gl.bindVertexArray(fullVao);
+    gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    gl.enable(gl.DEPTH_TEST);
   };
 
   // ---- main loop --------------------------------------------------------
@@ -874,6 +702,9 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       for (const v of vaos) gl.deleteVertexArray(v);
       for (const p of programs) gl.deleteProgram(p);
       for (const tex of textures) gl.deleteTexture(tex);
+      if (fboTex) gl.deleteTexture(fboTex);
+      if (fboDepth) gl.deleteRenderbuffer(fboDepth);
+      if (fbo) gl.deleteFramebuffer(fbo);
     },
   };
 }

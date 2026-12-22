@@ -82,11 +82,11 @@ void main() {
 
   // green liquid mass: deep green body, phosphor-green glyphs
   float lum = max(max(r, g), b);
-  vec3 body = vec3(0.02, 0.18, 0.06);
-  vec3 glow = vec3(0.08, 1.0, 0.35);
+  vec3 body = vec3(0.012, 0.24, 0.11);
+  vec3 glow = vec3(0.06, 1.0, 0.17);
   vec3 col = mix(body, glow, lum);
+  col *= 1.15 + uAgitation * 0.4;
   col *= sl * flick;
-  col *= 1.0 + uAgitation * 0.45;
 
   // cylindrical shading so the opaque liquid reads as a solid mass
   float diff = 0.35 + 0.75 * max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);
@@ -121,9 +121,10 @@ void main() {
   vec3 n = normalize(vNormal);
   if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(uCamPos - vWorldPos);
-  float fres = pow(1.0 - abs(dot(n, v)), 2.4);
-  float alpha = clamp(uOpacity * 0.3 + fres * 0.85, 0.04, 0.92);
-  vec3 col = mix(vec3(0.62, 0.74, 0.95), vec3(0.95, 1.0, 1.0), fres);
+  float fres = pow(1.0 - abs(dot(n, v)), 2.2);
+  float alpha = clamp(uOpacity * (0.3 + fres * 2.0), 0.03, 0.95);
+  // dark green glass shell with cyan rim highlights
+  vec3 col = mix(vec3(0.03, 0.16, 0.10), vec3(0.13, 0.97, 0.92), fres * 0.9);
   fragColor = vec4(col, alpha);
 }
 `;
@@ -154,5 +155,25 @@ out vec4 fragColor;
 void main() {
   vec4 c = texture(uTex, vUV);
   fragColor = vec4(c.rgb, c.a * uOpacity);
+}
+`;
+
+export const FULL_VERT = `#version 300 es
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec2 aUV;
+out vec2 vUV;
+void main() {
+  vUV = aUV;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+
+export const FULL_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uTex;
+out vec4 fragColor;
+void main() {
+  fragColor = texture(uTex, vUV);
 }
 `;

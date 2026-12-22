@@ -1,12 +1,19 @@
 # snow-crash
 
-An interactive WebGL art piece: a containment canister (TCRI homage) holding a matrix-rain liquid rendered with a vintage CRT look. Hold it long enough and it breaches.
+An interactive pixel-art WebGL piece: a glowing green containment capsule rendered at low resolution and upscaled with nearest-neighbor filtering, modeled on the reference art in `refrence image for canister/`.
+
+## The design
+
+- **Capsule (pill) body** — dark green glass shell with cyan rim highlights, no metal caps or seams.
+- **Glowing core** — a bright neon-green liquid mass fills the capsule; matrix glyphs rain inside with a vintage CRT treatment (scanlines, chromatic aberration, phosphor flicker).
+- **Pixelated** — the scene renders into a low-res framebuffer (~30% size) and is blitted up with NEAREST filtering, so the whole piece reads as pixel art.
+- Background near-black with a faint blue tint.
 
 ## Interaction
 
-- **Hold the canister** — pressure builds invisibly; the vial shakes harder and the liquid shifts green to red.
-- **Drag while holding** — spin the vial in 3D; it keeps floating with inertia, 360° on any axis.
-- **6.66 seconds of uninterrupted hold** — the vial cracks like an egg into two pieces and spills QR codes like liquid.
+- **Hold the canister** — pressure builds invisibly; the vial shakes harder.
+- **Drag while holding** — spin the capsule in 3D; it keeps floating with inertia.
+- **6.66 seconds of uninterrupted hold** — the capsule cracks like an egg into two pieces and spills QR codes.
 - The spill becomes a **full-screen wall of black-and-white QR codes, 50 across, scrolling forever**.
 
 There is no exit button and no countdown. To stop the piece, close the tab or navigate away.

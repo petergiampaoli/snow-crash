@@ -167,6 +167,101 @@ const crackNoise = (theta: number) =>
   0.025 * Math.sin(13 * theta + 0.4) +
   0.015 * Math.sin(23 * theta + 4.2);
 
+/** Radius of a capsule (pill) surface at a given |y|: cylinder mid + spherical domes. */
+function capsuleRadius(yAbs: number, radius: number, midH: number): number {
+  if (yAbs <= midH) return radius;
+  const t = Math.min((yAbs - midH) / radius, 1);
+  return radius * Math.sqrt(Math.max(0, 1 - t * t));
+}
+
+/**
+ * Smooth capsule (pill) surface: cylindrical mid-section closed by
+ * spherical domes at both ends. Normals computed from faces.
+ */
+export function buildCapsule(radius: number, height: number, segs = 48, rings = 36): MeshData {
+  const midH = height / 2 - radius;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= rings; i++) {
+    const v = i / rings;
+    const y = -height / 2 + v * height;
+    const r = capsuleRadius(Math.abs(y), radius, midH);
+    for (let j = 0; j <= segs; j++) {
+      const u = j / segs;
+      const phi = u * Math.PI * 2;
+      positions.push(Math.cos(phi) * r, y, Math.sin(phi) * r);
+      uvs.push(u, v);
+    }
+  }
+  for (let i = 0; i < rings; i++) {
+    for (let j = 0; j < segs; j++) {
+      const a = i * (segs + 1) + j;
+      const b = a + segs + 1;
+      indices.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+
+  const pos = new Float32Array(positions);
+  const idx = new Uint16Array(indices);
+  return {
+    positions: pos,
+    normals: computeNormals(pos, idx),
+    uvs: new Float32Array(uvs),
+    indices: idx,
+  };
+}
+
+/**
+ * One half of a shattered capsule: rings from the jagged crack plane to
+ * one dome apex (which closes the surface naturally). Both halves share
+ * the same crackNoise so their jagged edges interlock.
+ */
+export function buildCapsuleHalf(
+  radius: number,
+  height: number,
+  crackY: number,
+  top: boolean,
+  segs = 48,
+  rings = 16,
+): MeshData {
+  const midH = height / 2 - radius;
+  const end = top ? height / 2 : -height / 2;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= rings; i++) {
+    const t = i / rings;
+    const y = top ? crackY + (end - crackY) * t : crackY - (crackY - end) * t;
+    const r = capsuleRadius(Math.abs(y), radius, midH);
+    for (let j = 0; j <= segs; j++) {
+      const theta = (j / segs) * Math.PI * 2;
+      let vy = y;
+      if (i === 0) vy = crackY + crackNoise(theta);
+      positions.push(Math.cos(theta) * r, vy, Math.sin(theta) * r);
+      uvs.push(j / segs, t);
+    }
+  }
+  for (let i = 0; i < rings; i++) {
+    for (let j = 0; j < segs; j++) {
+      const a = i * (segs + 1) + j;
+      const b = a + segs + 1;
+      indices.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+
+  const pos = new Float32Array(positions);
+  const idx = new Uint16Array(indices);
+  return {
+    positions: pos,
+    normals: computeNormals(pos, idx),
+    uvs: new Float32Array(uvs),
+    indices: idx,
+  };
+}
+
 /**
  * One half of the shattered vial: an open glass shell from the jagged
  * crack plane to one end, plus a flat end-cap disc.
