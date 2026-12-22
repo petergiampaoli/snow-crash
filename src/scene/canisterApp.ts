@@ -35,10 +35,10 @@ const CRACK_Y = -0.15;
 const SPILL_COUNT = 64;
 
 const CAM_Y = -0.12;
-const CAM_Z = 4.8;
+const CAM_Z = 4.0;
 const FOV = (42 * Math.PI) / 180;
 
-const IDLE_TILT = (33 * Math.PI) / 180;
+const IDLE_TILT = (12 * Math.PI) / 180;
 const IDLE_AXIAL = 0.45; // rad/s, slow rotation about the capsule's own axis
 
 const PIXEL_MIN_W = 240; // scene renders at >= this width, then upscaled
