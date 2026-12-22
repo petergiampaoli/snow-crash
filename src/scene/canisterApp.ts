@@ -177,7 +177,9 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   ]);
 
   const liquidP = createProgram(LIQUID_VERT, LIQUID_FRAG);
-  const uLiquid = getUniforms(liquidP, ['uMVP', 'uModel', 'uTime', 'uScroll', 'uLightDir', 'uTex']);
+  const uLiquid = getUniforms(liquidP, [
+    'uMVP', 'uModel', 'uTime', 'uScroll', 'uAgitation', 'uLightDir', 'uTex',
+  ]);
 
   const glassP = createProgram(GLASS_VERT, GLASS_FRAG);
   const uGlass = getUniforms(glassP, ['uMVP', 'uModel', 'uCamPos', 'uOpacity']);
@@ -254,7 +256,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const advanceGlyphs = () => {
     glyphCtx.fillStyle = 'rgba(0, 0, 0, 0.10)';
     glyphCtx.fillRect(0, 0, glyphCanvas.width, glyphCanvas.height);
-    glyphCtx.fillStyle = '#0f0';
+    glyphCtx.fillStyle = '#ffffff';
     for (let i = 0; i < glyphCols; i++) {
       if (Math.random() < 0.45) drops[i] += Math.random() < 0.18 ? 2 : 1;
       if (drops[i] * glyphCell > glyphCanvas.height + glyphCell * 4) drops[i] = -4;
@@ -315,7 +317,12 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
   // ---- interaction state ------------------------------------------------
 
+  // canister rests tilted 33 degrees, slowly spinning about its own axis
+  const IDLE_TILT = (33 * Math.PI) / 180;
+  const IDLE_AXIAL = 0.45; // rad/s
+
   const spinQuat: Quat = [0, 0, 0, 1];
+  quatFromAxisAngle(spinQuat, [1, 0, 0], IDLE_TILT);
   const omega: Vec3 = [0, 0, 0];
   const bob: Vec3 = [0, 0, 0];
   const shakeP: Vec3 = [0, 0, 0];
@@ -329,6 +336,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   let breakT = 0;
   let spillOpacity = 0;
   let scroll = 0;
+  let agitation = 0;
   let lastX = 0;
   let lastY = 0;
 
@@ -338,6 +346,14 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const tmpV1: Vec3 = [0, 0, 0];
   const tmpV2: Vec3 = [0, 0, 0];
   const conjQ: Quat = [0, 0, 0, 1];
+  const crackWorld: Vec3 = [0, CRACK_Y, 0];
+
+  // settle the liquid level in the tilted rest pose
+  conjQ[0] = -spinQuat[0];
+  conjQ[1] = -spinQuat[1];
+  conjQ[2] = -spinQuat[2];
+  conjQ[3] = spinQuat[3];
+  quatRotateVector(sloshUp, conjQ, [0, 1, 0]);
 
   const easeOut = (x: number) => 1 - Math.pow(1 - Math.min(Math.max(x, 0), 1), 3);
 
@@ -432,6 +448,16 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       quatNormalize(spinQuat);
     }
 
+    // slow idle rotation about the canister's own long axis (local Y)
+    quatFromAxisAngle(tmpQ, [0, 1, 0], IDLE_AXIAL * dt);
+    const nextAxial: Quat = [0, 0, 0, 1];
+    quatMultiply(nextAxial, spinQuat, tmpQ);
+    spinQuat[0] = nextAxial[0];
+    spinQuat[1] = nextAxial[1];
+    spinQuat[2] = nextAxial[2];
+    spinQuat[3] = nextAxial[3];
+    quatNormalize(spinQuat);
+
     bob[1] = broken ? 0 : Math.sin(t * 0.7) * 0.07;
 
     // liquid slosh: world-up expressed in canister-local space, driven by
@@ -444,9 +470,9 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       conjQ[3] = spinQuat[3];
       quatRotateVector(tmpV1, conjQ, [0, 1, 0]);
       quatRotateVector(tmpV2, conjQ, omega);
-      const spring = 20;
-      const dampK = 5.5;
-      const kick = 2.0;
+      const spring = 24;
+      const dampK = 4.0;
+      const kick = 3.5;
       sloshVel[0] += (tmpV1[0] - sloshUp[0]) * spring * dt + tmpV2[0] * kick * dt;
       sloshVel[1] += (tmpV1[1] - sloshUp[1]) * spring * dt + tmpV2[1] * kick * dt;
       sloshVel[2] += (tmpV1[2] - sloshUp[2]) * spring * dt + tmpV2[2] * kick * dt;
@@ -463,6 +489,14 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
         sloshUp[1] /= sl;
         sloshUp[2] /= sl;
       }
+      // agitation: how violently the liquid is moving right now
+      agitation = Math.min(
+        1.5,
+        0.5 * (Math.abs(sloshVel[0]) + Math.abs(sloshVel[2]))
+          + 0.1 * Math.hypot(omega[0], omega[1], omega[2]),
+      );
+    } else {
+      agitation = Math.max(0, agitation - dt * 4);
     }
 
     // pressure + escalating shake
@@ -474,6 +508,8 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
         breakT = 0;
         held = false;
         canvas.style.cursor = 'default';
+        // freeze the crack's world position for the spill
+        quatRotateVector(crackWorld, spinQuat, [0, CRACK_Y, 0]);
         onBreak();
       }
     } else {
@@ -501,10 +537,10 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
         if (born >= 0) {
           const age = breakT - born;
           if (age <= 0.75) {
-            spillData[i * 5] = spillVel[i * 3] * age;
+            spillData[i * 5] = crackWorld[0] + spillVel[i * 3] * age;
             spillData[i * 5 + 1] =
-              CRACK_Y + spillVel[i * 3 + 1] * age - 0.5 * 5.5 * age * age;
-            spillData[i * 5 + 2] = spillVel[i * 3 + 2] * age;
+              crackWorld[1] + spillVel[i * 3 + 1] * age - 0.5 * 5.5 * age * age;
+            spillData[i * 5 + 2] = crackWorld[2] + spillVel[i * 3 + 2] * age;
             s = Math.max(0.5 * (1 - age * 0.3), 0.05);
             spin = spillSpin[i] * age;
           }
@@ -618,6 +654,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
       gl.uniform1f(uLiquid.uTime, t);
       gl.uniform1f(uLiquid.uScroll, scroll);
+      gl.uniform1f(uLiquid.uAgitation, agitation);
       gl.uniform3fv(uLiquid.uLightDir, LIGHT_DIR);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glyphTex);

@@ -60,12 +60,13 @@ in vec3 vNormal;
 uniform sampler2D uTex;
 uniform float uTime;
 uniform float uScroll;
+uniform float uAgitation;
 uniform vec3 uLightDir;
 out vec4 fragColor;
 float hash(float n) { return fract(sin(n) * 43758.5453123); }
 void main() {
   vec2 uv = vUV;
-  uv.y = fract(uv.y - uScroll);
+  uv.y = fract(uv.y - uScroll * (1.0 + uAgitation * 2.5));
 
   // horizontal chromatic aberration
   float ca = 0.0022;
@@ -73,15 +74,22 @@ void main() {
   float g = texture(uTex, uv).g;
   float b = texture(uTex, uv - vec2(ca, 0.0)).g;
 
-  // vintage CRT scanlines + phosphor flicker
+  // vintage CRT scanlines + phosphor flicker (agitated liquid churns)
   float sl = 0.74 + 0.26 * sin(fract(uv.y * 130.0) * 6.2831853);
-  float flick = 0.9 + 0.1 * sin(uTime * 53.0 + hash(floor(uv.y * 130.0)) * 6.2831);
+  float flick = 0.9
+    + 0.1 * sin(uTime * 53.0 + hash(floor(uv.y * 130.0)) * 6.2831)
+    + uAgitation * 0.3 * sin(uTime * 37.0 + hash(floor(uv.x * 64.0)) * 6.2831);
 
-  vec3 col = vec3(r * 0.5, g, b * 0.4);
+  // green liquid mass: deep green body, phosphor-green glyphs
+  float lum = max(max(r, g), b);
+  vec3 body = vec3(0.02, 0.18, 0.06);
+  vec3 glow = vec3(0.08, 1.0, 0.35);
+  vec3 col = mix(body, glow, lum);
   col *= sl * flick;
+  col *= 1.0 + uAgitation * 0.45;
 
   // cylindrical shading so the opaque liquid reads as a solid mass
-  float diff = 0.3 + 0.7 * max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);
+  float diff = 0.35 + 0.75 * max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);
   col *= diff;
 
   fragColor = vec4(col, 1.0);
