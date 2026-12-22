@@ -167,7 +167,109 @@ const crackNoise = (theta: number) =>
   0.025 * Math.sin(13 * theta + 0.4) +
   0.015 * Math.sin(23 * theta + 4.2);
 
-/** Radius of a capsule (pill) surface at a given |y|: cylinder mid + spherical domes. */
+/**
+ * Lathe a [y, r] profile (top -> bottom, world units) into a surface of
+ * revolution. Closed naturally where the profile ends at r = 0.
+ */
+export function buildLathe(
+  profile: [number, number][],
+  segs = 48,
+): MeshData {
+  const n = profile.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const y = profile[i][0];
+    const r = profile[i][1];
+    for (let j = 0; j <= segs; j++) {
+      const u = j / segs;
+      const phi = u * Math.PI * 2;
+      positions.push(Math.cos(phi) * r, y, Math.sin(phi) * r);
+      uvs.push(u, i / (n - 1));
+    }
+  }
+  for (let i = 0; i < n - 1; i++) {
+    for (let j = 0; j < segs; j++) {
+      const a = i * (segs + 1) + j;
+      const b = a + segs + 1;
+      indices.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+
+  const pos = new Float32Array(positions);
+  const idx = new Uint16Array(indices);
+  return {
+    positions: pos,
+    normals: computeNormals(pos, idx),
+    uvs: new Float32Array(uvs),
+    indices: idx,
+  };
+}
+
+/** Radius of a lathe profile at height y (linear interpolation). */
+export function profileRadius(profile: [number, number][], y: number): number {
+  const n = profile.length;
+  if (y >= profile[0][0]) return profile[0][1];
+  if (y <= profile[n - 1][0]) return profile[n - 1][1];
+  for (let i = 0; i < n - 1; i++) {
+    const y0 = profile[i][0];
+    const y1 = profile[i + 1][0];
+    if (y <= y0 && y >= y1) {
+      const t = (y0 - y) / (y0 - y1);
+      return profile[i][1] + (profile[i + 1][1] - profile[i][1]) * t;
+    }
+  }
+  return profile[n - 1][1];
+}
+
+/**
+ * One half of a shattered lathe: rings from the jagged crack plane to one
+ * end, following the profile. Both halves share the same crackNoise so
+ * their jagged edges interlock.
+ */
+export function buildLatheHalf(
+  profile: [number, number][],
+  crackY: number,
+  top: boolean,
+  segs = 48,
+  rings = 14,
+): MeshData {
+  const end = top ? profile[0][0] : profile[profile.length - 1][0];
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= rings; i++) {
+    const t = i / rings;
+    const y = top ? crackY + (end - crackY) * t : crackY - (crackY - end) * t;
+    const r = profileRadius(profile, y);
+    for (let j = 0; j <= segs; j++) {
+      const theta = (j / segs) * Math.PI * 2;
+      let vy = y;
+      if (i === 0) vy = crackY + crackNoise(theta) * Math.min(1, r * 2.2);
+      positions.push(Math.cos(theta) * r, vy, Math.sin(theta) * r);
+      uvs.push(j / segs, t);
+    }
+  }
+  for (let i = 0; i < rings; i++) {
+    for (let j = 0; j < segs; j++) {
+      const a = i * (segs + 1) + j;
+      const b = a + segs + 1;
+      indices.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+
+  const pos = new Float32Array(positions);
+  const idx = new Uint16Array(indices);
+  return {
+    positions: pos,
+    normals: computeNormals(pos, idx),
+    uvs: new Float32Array(uvs),
+    indices: idx,
+  };
+}
 function capsuleRadius(yAbs: number, radius: number, midH: number): number {
   if (yAbs <= midH) return radius;
   const t = Math.min((yAbs - midH) / radius, 1);

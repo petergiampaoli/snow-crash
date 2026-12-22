@@ -12,7 +12,8 @@ import {
   type Quat,
   type Vec3,
 } from '../gl/math';
-import { buildCapsule, buildCapsuleHalf, buildSphere, type MeshData } from '../gl/geometry';
+import { buildLathe, buildLatheHalf, type MeshData } from '../gl/geometry';
+import { CRACK_Y, LIQUID_PROFILE, SHADOW_R, SHADOW_X, SHADOW_Y, SHELL_PROFILE } from './profileData';
 import {
   FULL_FRAG,
   FULL_VERT,
@@ -28,21 +29,18 @@ import {
 import { makeTileCanvas } from '../qr/tiles';
 import { HOLD_BREAK_SECONDS } from '../state';
 
-// ---- proportions: capsule with a floating liquid mass (matches refs) -----
-const SHELL_R = 0.55;
-const SHELL_H = 1.9;
-const BLOB_R = 0.47;
-const BLOB_YSCALE = 1.3; // tall ellipsoid filling ~2/3 of the capsule height
-const CRACK_Y = -0.15;
-const SHADOW_Y = -1.28;
+// ---- proportions: flask from extracted reference data --------------------
 const SPILL_COUNT = 64;
 
 const CAM_Y = -0.1;
-const CAM_Z = 4.05;
+const CAM_Z = 4.0;
 const FOV = (42 * Math.PI) / 180;
 
 const IDLE_TILT = (5 * Math.PI) / 180;
-const IDLE_AXIAL = 0.35; // rad/s, slow rotation about the capsule's own axis
+const IDLE_AXIAL = 0.35; // rad/s, slow rotation about the flask's own axis
+
+// light direction: from the upper left, so cyan rim glints favor the right
+const GLINT_DIR: Vec3 = [0.55, 0.5, 0.15];
 
 const PIXEL_MIN_W = 240; // scene renders at >= this width, then upscaled
 
@@ -174,7 +172,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   ]);
 
   const glassP = createProgram(GLASS_VERT, GLASS_FRAG);
-  const uGlass = getUniforms(glassP, ['uMVP', 'uModel', 'uCamPos', 'uOpacity']);
+  const uGlass = getUniforms(glassP, ['uMVP', 'uModel', 'uCamPos', 'uLightDir', 'uOpacity']);
 
   const spillP = createProgram(SPILL_VERT, SPILL_FRAG);
   const uSpill = getUniforms(spillP, ['uMVP', 'uTex', 'uOpacity']);
@@ -185,36 +183,36 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const shadowP = createProgram(SHADOW_VERT, SHADOW_FRAG);
   const uShadow = getUniforms(shadowP, ['uMVP', 'uScale', 'uAlpha']);
 
-  // ---- geometry ---------------------------------------------------------
+  // ---- geometry: lathed directly from the reference outline -------------
 
-  const blobGeo = buildSphere(BLOB_R, 24, 36, BLOB_YSCALE);
-  const blobMesh = uploadMesh(blobGeo, [
-    { loc: 0, size: 3, data: blobGeo.positions },
-    { loc: 1, size: 3, data: blobGeo.normals },
-    { loc: 2, size: 2, data: blobGeo.uvs },
+  const liquidGeo = buildLathe(LIQUID_PROFILE, 48);
+  const liquidMesh = uploadMesh(liquidGeo, [
+    { loc: 0, size: 3, data: liquidGeo.positions },
+    { loc: 1, size: 3, data: liquidGeo.normals },
+    { loc: 2, size: 2, data: liquidGeo.uvs },
   ]);
 
-  const shellGeo = buildCapsule(SHELL_R, SHELL_H, 48, 36);
+  const shellGeo = buildLathe(SHELL_PROFILE, 48);
   const shellMesh = uploadMesh(shellGeo, [
     { loc: 0, size: 3, data: shellGeo.positions },
     { loc: 1, size: 3, data: shellGeo.normals },
   ]);
 
-  const halfTopGeo = buildCapsuleHalf(SHELL_R, SHELL_H, CRACK_Y, true);
+  const halfTopGeo = buildLatheHalf(SHELL_PROFILE, CRACK_Y, true);
   const halfTopMesh = uploadMesh(halfTopGeo, [
     { loc: 0, size: 3, data: halfTopGeo.positions },
     { loc: 1, size: 3, data: halfTopGeo.normals },
   ]);
 
-  const halfBottomGeo = buildCapsuleHalf(SHELL_R, SHELL_H, CRACK_Y, false);
+  const halfBottomGeo = buildLatheHalf(SHELL_PROFILE, CRACK_Y, false);
   const halfBottomMesh = uploadMesh(halfBottomGeo, [
     { loc: 0, size: 3, data: halfBottomGeo.positions },
     { loc: 1, size: 3, data: halfBottomGeo.normals },
   ]);
 
-  // floor shadow: horizontal quad in the XZ plane
+  // floor shadow: horizontal quad in the XZ plane (±1 unit)
   const shadowGeo: MeshData = {
-    positions: new Float32Array([-0.8, 0, -0.8, 0.8, 0, -0.8, 0.8, 0, 0.8, -0.8, 0, 0.8]),
+    positions: new Float32Array([-1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1]),
     normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
     uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
     indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
@@ -378,12 +376,6 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const camPos: Vec3 = [0, CAM_Y, CAM_Z];
   const crackWorld: Vec3 = [0, CRACK_Y, 0];
 
-  // floating liquid blob drift (canister-local)
-  const blobOffset: Vec3 = [0, -0.06, 0];
-  const blobTilt: Vec3 = [0, 0, 0];
-  const tmpV2: Vec3 = [0, 0, 0];
-  const conjQ: Quat = [0, 0, 0, 1];
-
   let held = false;
   let holdTime = 0;
   let pressure = 0;
@@ -499,41 +491,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     spinQuat[3] = nextAxial[3];
     quatNormalize(spinQuat);
 
-    bob[1] = broken ? 0 : Math.sin(t * 0.7) * 0.07;
-
-    // floating liquid blob: slow wander + lazy response to spin
-    if (!broken) {
-      conjQ[0] = -spinQuat[0];
-      conjQ[1] = -spinQuat[1];
-      conjQ[2] = -spinQuat[2];
-      conjQ[3] = spinQuat[3];
-      quatRotateVector(tmpV2, conjQ, omega);
-
-      const kk = Math.min(1, dt * 3);
-      const dtx = Math.sin(t * 0.4 + 1.0) * 0.035 + tmpV2[0] * 0.045;
-      const dty = -0.06 + Math.sin(t * 0.5 + 2.0) * 0.03 + tmpV2[1] * 0.035;
-      const dtz = Math.cos(t * 0.45) * 0.035 + tmpV2[2] * 0.045;
-      blobOffset[0] += (dtx - blobOffset[0]) * kk;
-      blobOffset[1] += (dty - blobOffset[1]) * kk;
-      blobOffset[2] += (dtz - blobOffset[2]) * kk;
-      const om = Math.hypot(blobOffset[0], blobOffset[1], blobOffset[2]);
-      if (om > 0.06) {
-        blobOffset[0] = (blobOffset[0] / om) * 0.06;
-        blobOffset[1] = (blobOffset[1] / om) * 0.06;
-        blobOffset[2] = (blobOffset[2] / om) * 0.06;
-      }
-
-      const ts = Math.min(1, dt * 2.5);
-      blobTilt[0] += (tmpV2[0] * 0.12 - blobTilt[0]) * ts;
-      blobTilt[1] += (tmpV2[1] * 0.12 - blobTilt[1]) * ts;
-      blobTilt[2] += (tmpV2[2] * 0.12 - blobTilt[2]) * ts;
-      const btm = Math.hypot(blobTilt[0], blobTilt[1], blobTilt[2]);
-      if (btm > 0.2) {
-        blobTilt[0] = (blobTilt[0] / btm) * 0.2;
-        blobTilt[1] = (blobTilt[1] / btm) * 0.2;
-        blobTilt[2] = (blobTilt[2] / btm) * 0.2;
-      }
-    }
+    bob[1] = broken ? 0 : Math.sin(t * 0.7) * 0.045;
 
     // pressure + escalating shake
     if (held && !broken) {
@@ -639,18 +597,10 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.depthMask(true);
 
     if (!broken) {
-      // floating liquid blob inside the capsule
-      mat4Translation(tmpA, blobOffset);
-      const btm = Math.hypot(blobTilt[0], blobTilt[1], blobTilt[2]);
-      if (btm > 0.001) {
-        quatFromAxisAngle(tmpQ, [blobTilt[0] / btm, blobTilt[1] / btm, blobTilt[2] / btm], btm);
-        mat4FromQuat(tmpB, tmpQ);
-        mat4Multiply(tmpA, tmpA, tmpB);
-      }
-      mat4Multiply(objM, world, tmpA);
+      // liquid mass lathed from the reference outline
       gl.useProgram(liquidP);
-      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
-      gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
+      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, world));
+      gl.uniformMatrix4fv(uLiquid.uModel, false, world);
       gl.uniform1f(uLiquid.uTime, t);
       gl.uniform1f(uLiquid.uScroll, scroll);
       gl.uniform1f(uLiquid.uAgitation, agitation);
@@ -658,8 +608,8 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glyphTex);
       gl.uniform1i(uLiquid.uTex, 0);
-      gl.bindVertexArray(blobMesh.vao);
-      gl.drawElements(gl.TRIANGLES, blobMesh.count, gl.UNSIGNED_SHORT, 0);
+      gl.bindVertexArray(liquidMesh.vao);
+      gl.drawElements(gl.TRIANGLES, liquidMesh.count, gl.UNSIGNED_SHORT, 0);
     }
 
     // ---- transparent pass ----
@@ -667,21 +617,21 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
 
-    // floor shadow under the capsule
+    // floor shadow under the flask (position/radius from the reference)
     gl.useProgram(shadowP);
-    mat4Translation(objM, [0, SHADOW_Y, 0]);
+    mat4Translation(objM, [SHADOW_X, SHADOW_Y, 0]);
     gl.uniformMatrix4fv(uShadow.uMVP, false, mat4Multiply(mvp, viewProj, objM));
-    gl.uniform1f(uShadow.uScale, 0.85 + bob[1] * 0.5);
-    gl.uniform1f(uShadow.uAlpha, Math.max(0, 0.5 - (bob[1] + 0.07) * 1.2));
+    gl.uniform1f(uShadow.uScale, SHADOW_R + bob[1] * 0.35);    gl.uniform1f(uShadow.uAlpha, Math.max(0, 0.45 - (bob[1] + 0.045) * 1.2));
     gl.bindVertexArray(shadowMesh.vao);
     gl.drawElements(gl.TRIANGLES, shadowMesh.count, gl.UNSIGNED_SHORT, 0);
 
     if (!broken) {
-      // dark green glass shell with cyan rim
+      // dark green glass shell with directional cyan rim glints
       gl.useProgram(glassP);
       gl.uniformMatrix4fv(uGlass.uMVP, false, mat4Multiply(mvp, viewProj, world));
       gl.uniformMatrix4fv(uGlass.uModel, false, world);
       gl.uniform3fv(uGlass.uCamPos, camPos);
+      gl.uniform3fv(uGlass.uLightDir, GLINT_DIR);
       gl.uniform1f(uGlass.uOpacity, 0.5);
       gl.bindVertexArray(shellMesh.vao);
       gl.drawElements(gl.TRIANGLES, shellMesh.count, gl.UNSIGNED_SHORT, 0);
@@ -693,6 +643,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       const opacity = 0.55 * (1 - k * 0.7);
       gl.useProgram(glassP);
       gl.uniform3fv(uGlass.uCamPos, camPos);
+      gl.uniform3fv(uGlass.uLightDir, GLINT_DIR);
       gl.uniform1f(uGlass.uOpacity, opacity);
 
       // top half

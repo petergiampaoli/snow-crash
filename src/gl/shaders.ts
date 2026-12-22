@@ -85,20 +85,27 @@ void main() {
 
   // dense bright green liquid mass
   float lum = max(max(r, g), b);
-  vec3 body = vec3(0.004, 0.23, 0.09);
-  vec3 glow = vec3(0.10, 1.0, 0.25);
-  vec3 col = mix(body, glow, min(lum * 1.25, 1.0));
+  vec3 body = vec3(0.0, 0.227, 0.082);
+  vec3 glow = vec3(0.07, 1.0, 0.19);
+  vec3 col = mix(body, glow, min(lum * 1.3, 1.0));
+
+  // vertical distribution: dimmer at the meniscus, brightest low, with a
+  // yellow-green tint near the base (matches the reference)
+  float depth = vUV.y;
+  col *= 0.42 + 0.95 * smoothstep(0.02, 1.0, depth);
+  vec3 lowTint = vec3(0.62, 0.92, 0.15);
+  col = mix(col, col * lowTint * 1.35, smoothstep(0.5, 0.95, depth) * 0.75);
 
   // fresnel darkening at the liquid's silhouette + cyan rim glint
   vec3 n = normalize(vNormal);
   vec3 v = normalize(uCamPos - vWorldPos);
   float ndv = abs(dot(n, v));
   float fres = pow(1.0 - ndv, 2.5);
-  col = mix(col, body * 0.6, fres * 0.85);
-  col += vec3(0.13, 0.97, 0.92) * pow(fres, 4.5) * 1.5;
+  col = mix(col, body * 0.5, fres * 0.8);
+  col += vec3(0.13, 0.97, 0.92) * pow(fres, 4.5) * 1.2;
 
   col *= sl * flick;
-  col *= 1.0 + uAgitation * 0.35;
+  col *= 1.0 + uAgitation * 0.3;
   fragColor = vec4(col, 1.0);
 }
 `;
@@ -122,6 +129,7 @@ precision highp float;
 in vec3 vNormal;
 in vec3 vWorldPos;
 uniform vec3 uCamPos;
+uniform vec3 uLightDir;
 uniform float uOpacity;
 out vec4 fragColor;
 void main() {
@@ -129,9 +137,13 @@ void main() {
   if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(uCamPos - vWorldPos);
   float fres = pow(1.0 - abs(dot(n, v)), 2.2);
-  float alpha = clamp(uOpacity * (0.3 + fres * 2.0), 0.03, 0.95);
+  // directional rim glint: cyan reflections favor the lit side, so they
+  // sweep around the flask as it rotates
+  float dir = max(dot(n, normalize(uLightDir)), 0.0);
+  float glint = fres * (0.3 + 0.8 * pow(dir, 1.6));
+  float alpha = clamp(uOpacity * (0.25 + fres * 1.9), 0.03, 0.95);
   // dark green glass shell with cyan rim highlights
-  vec3 col = mix(vec3(0.03, 0.16, 0.10), vec3(0.13, 0.97, 0.92), fres * 0.9);
+  vec3 col = mix(vec3(0.02, 0.14, 0.09), vec3(0.13, 0.97, 0.92), glint);
   fragColor = vec4(col, alpha);
 }
 `;
