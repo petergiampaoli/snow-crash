@@ -12,7 +12,7 @@ import {
   type Quat,
   type Vec3,
 } from '../gl/math';
-import { buildCylinder, buildHalf, type MeshData } from '../gl/geometry';
+import { buildCylinder, buildHalf, buildSphere, type MeshData } from '../gl/geometry';
 import {
   GLASS_FRAG,
   GLASS_VERT,
@@ -29,9 +29,6 @@ import { HOLD_BREAK_SECONDS } from '../state';
 // ---- proportions: half-height slender vial -------------------------------
 const GLASS_R = 0.36;
 const GLASS_H = 1.7;
-const LIQUID_R = 0.325;
-const LIQUID_H = 0.7; // roughly half full
-const LIQUID_Y = -0.5; // liquid center, bottom half of the vial
 const CRACK_Y = -0.15;
 const CAP_R = 0.375;
 const CAP_H = 0.15;
@@ -42,6 +39,16 @@ const KNOB_Y = 1.005;
 const SEAM_R = 0.353;
 const SEAM_Y = 0.82;
 const SPILL_COUNT = 64;
+
+// zero-g liquid blobs (lava lamp)
+const BLOB_R = 0.27;
+const BLOB_YSCALE = 0.66;
+const DROP1_R = 0.105;
+const DROP1_YSCALE = 1.15;
+const DROP2_R = 0.075;
+const DROP2_YSCALE = 0.9;
+const DROP1_AXIS: Vec3 = [0.55, 0.77, 0.32];
+const DROP2_AXIS: Vec3 = [0.3, -0.6, 0.74];
 
 const CAM_Y = -0.12;
 const CAM_Z = 4.8;
@@ -189,11 +196,25 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
   // ---- geometry ---------------------------------------------------------
 
-  const liquidGeo = buildCylinder(LIQUID_R, LIQUID_H, 48, { caps: true });
-  const liquidMesh = uploadMesh(liquidGeo, [
-    { loc: 0, size: 3, data: liquidGeo.positions },
-    { loc: 1, size: 3, data: liquidGeo.normals },
-    { loc: 2, size: 2, data: liquidGeo.uvs },
+  const blobGeo = buildSphere(BLOB_R, 16, 24, BLOB_YSCALE);
+  const blobMesh = uploadMesh(blobGeo, [
+    { loc: 0, size: 3, data: blobGeo.positions },
+    { loc: 1, size: 3, data: blobGeo.normals },
+    { loc: 2, size: 2, data: blobGeo.uvs },
+  ]);
+
+  const drop1Geo = buildSphere(DROP1_R, 12, 18, DROP1_YSCALE);
+  const drop1Mesh = uploadMesh(drop1Geo, [
+    { loc: 0, size: 3, data: drop1Geo.positions },
+    { loc: 1, size: 3, data: drop1Geo.normals },
+    { loc: 2, size: 2, data: drop1Geo.uvs },
+  ]);
+
+  const drop2Geo = buildSphere(DROP2_R, 12, 18, DROP2_YSCALE);
+  const drop2Mesh = uploadMesh(drop2Geo, [
+    { loc: 0, size: 3, data: drop2Geo.positions },
+    { loc: 1, size: 3, data: drop2Geo.normals },
+    { loc: 2, size: 2, data: drop2Geo.uvs },
   ]);
 
   const glassGeo = buildCylinder(GLASS_R, GLASS_H, 48);
@@ -340,20 +361,18 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   let lastX = 0;
   let lastY = 0;
 
-  // liquid slosh state (canister-local frame)
-  const sloshUp: Vec3 = [0, 1, 0];
-  const sloshVel: Vec3 = [0, 0, 0];
-  const tmpV1: Vec3 = [0, 0, 0];
+  // liquid blob state (canister-local, zero-g drift)
+  const tiltVec: Vec3 = [0, 0, 0];
+  const tiltVel: Vec3 = [0, 0, 0];
+  const blobOffset: Vec3 = [0, 0.02, 0];
+  const blobOffVel: Vec3 = [0, 0, 0];
+  const drop1Pos: Vec3 = [0.15, 0.12, 0.06];
+  const drop1Vel: Vec3 = [0, 0, 0];
+  const drop2Pos: Vec3 = [-0.13, -0.14, -0.09];
+  const drop2Vel: Vec3 = [0, 0, 0];
   const tmpV2: Vec3 = [0, 0, 0];
   const conjQ: Quat = [0, 0, 0, 1];
   const crackWorld: Vec3 = [0, CRACK_Y, 0];
-
-  // settle the liquid level in the tilted rest pose
-  conjQ[0] = -spinQuat[0];
-  conjQ[1] = -spinQuat[1];
-  conjQ[2] = -spinQuat[2];
-  conjQ[3] = spinQuat[3];
-  quatRotateVector(sloshUp, conjQ, [0, 1, 0]);
 
   const easeOut = (x: number) => 1 - Math.pow(1 - Math.min(Math.max(x, 0), 1), 3);
 
@@ -460,40 +479,103 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
     bob[1] = broken ? 0 : Math.sin(t * 0.7) * 0.07;
 
-    // liquid slosh: world-up expressed in canister-local space, driven by
-    // a damped spring plus spin momentum, so the liquid splashes and moves
-    // inside the vial while it is dragged
+    // zero-g lava-lamp liquid: blobs float and drift lazily inside the
+    // glass, only sluggishly following the canister's spin (viscous lag)
     if (!broken) {
       conjQ[0] = -spinQuat[0];
       conjQ[1] = -spinQuat[1];
       conjQ[2] = -spinQuat[2];
       conjQ[3] = spinQuat[3];
-      quatRotateVector(tmpV1, conjQ, [0, 1, 0]);
       quatRotateVector(tmpV2, conjQ, omega);
-      const spring = 24;
-      const dampK = 4.0;
-      const kick = 3.5;
-      sloshVel[0] += (tmpV1[0] - sloshUp[0]) * spring * dt + tmpV2[0] * kick * dt;
-      sloshVel[1] += (tmpV1[1] - sloshUp[1]) * spring * dt + tmpV2[1] * kick * dt;
-      sloshVel[2] += (tmpV1[2] - sloshUp[2]) * spring * dt + tmpV2[2] * kick * dt;
-      const d = Math.exp(-dampK * dt);
-      sloshVel[0] *= d;
-      sloshVel[1] *= d;
-      sloshVel[2] *= d;
-      sloshUp[0] += sloshVel[0] * dt;
-      sloshUp[1] += sloshVel[1] * dt;
-      sloshUp[2] += sloshVel[2] * dt;
-      const sl = Math.hypot(sloshUp[0], sloshUp[1], sloshUp[2]);
-      if (sl > 1) {
-        sloshUp[0] /= sl;
-        sloshUp[1] /= sl;
-        sloshUp[2] /= sl;
+
+      // main blob: lazy tilt chasing the spin direction with heavy lag
+      const tiltSpring = 2.6;
+      const tiltDamp = 2.2;
+      tiltVel[0] += (tmpV2[0] * 0.22 - tiltVec[0]) * tiltSpring * dt;
+      tiltVel[1] += (tmpV2[1] * 0.22 - tiltVec[1]) * tiltSpring * dt;
+      tiltVel[2] += (tmpV2[2] * 0.22 - tiltVec[2]) * tiltSpring * dt;
+      const td = Math.exp(-tiltDamp * dt);
+      tiltVel[0] *= td;
+      tiltVel[1] *= td;
+      tiltVel[2] *= td;
+      tiltVec[0] += tiltVel[0] * dt;
+      tiltVec[1] += tiltVel[1] * dt;
+      tiltVec[2] += tiltVel[2] * dt;
+      const tm = Math.hypot(tiltVec[0], tiltVec[1], tiltVec[2]);
+      if (tm > 0.34) {
+        tiltVec[0] = (tiltVec[0] / tm) * 0.34;
+        tiltVec[1] = (tiltVec[1] / tm) * 0.34;
+        tiltVec[2] = (tiltVec[2] / tm) * 0.34;
       }
-      // agitation: how violently the liquid is moving right now
+
+      // main blob: slow wander + spin lag
+      const dtx = Math.sin(t * 0.6 + 2.0) * 0.05 + tmpV2[0] * 0.05;
+      const dty = Math.cos(t * 0.75) * 0.05 + tmpV2[1] * 0.04;
+      const dtz = Math.sin(t * 0.5 + 4.0) * 0.05 + tmpV2[2] * 0.05;
+      blobOffVel[0] += (dtx - blobOffset[0]) * 3.2 * dt;
+      blobOffVel[1] += (dty - blobOffset[1]) * 3.2 * dt;
+      blobOffVel[2] += (dtz - blobOffset[2]) * 3.2 * dt;
+      const bd = Math.exp(-2.4 * dt);
+      blobOffVel[0] *= bd;
+      blobOffVel[1] *= bd;
+      blobOffVel[2] *= bd;
+      blobOffset[0] += blobOffVel[0] * dt;
+      blobOffset[1] += blobOffVel[1] * dt;
+      blobOffset[2] += blobOffVel[2] * dt;
+      const om = Math.hypot(blobOffset[0], blobOffset[1], blobOffset[2]);
+      if (om > 0.045) {
+        blobOffset[0] = (blobOffset[0] / om) * 0.045;
+        blobOffset[1] = (blobOffset[1] / om) * 0.045;
+        blobOffset[2] = (blobOffset[2] / om) * 0.045;
+      }
+
+      // droplet 1: independent wander + spin lag
+      const d1x = Math.sin(t * 0.55 + 1.2) * 0.14 + tmpV2[0] * 0.06;
+      const d1y = Math.cos(t * 0.42 + 3.1) * 0.12 + tmpV2[1] * 0.05;
+      const d1z = Math.sin(t * 0.63 + 5.0) * 0.13 + tmpV2[2] * 0.06;
+      drop1Vel[0] += (d1x - drop1Pos[0]) * 2.4 * dt;
+      drop1Vel[1] += (d1y - drop1Pos[1]) * 2.4 * dt;
+      drop1Vel[2] += (d1z - drop1Pos[2]) * 2.4 * dt;
+      const dd1 = Math.exp(-1.9 * dt);
+      drop1Vel[0] *= dd1;
+      drop1Vel[1] *= dd1;
+      drop1Vel[2] *= dd1;
+      drop1Pos[0] += drop1Vel[0] * dt;
+      drop1Pos[1] += drop1Vel[1] * dt;
+      drop1Pos[2] += drop1Vel[2] * dt;
+      const d1m = Math.hypot(drop1Pos[0], drop1Pos[1], drop1Pos[2]);
+      if (d1m > 0.2) {
+        drop1Pos[0] = (drop1Pos[0] / d1m) * 0.2;
+        drop1Pos[1] = (drop1Pos[1] / d1m) * 0.2;
+        drop1Pos[2] = (drop1Pos[2] / d1m) * 0.2;
+      }
+
+      // droplet 2: independent wander + spin lag
+      const d2x = Math.sin(t * 0.47 + 4.4) * 0.13 + tmpV2[0] * 0.06;
+      const d2y = Math.cos(t * 0.58 + 1.7) * 0.12 + tmpV2[1] * 0.05;
+      const d2z = Math.sin(t * 0.71 + 2.2) * 0.13 + tmpV2[2] * 0.06;
+      drop2Vel[0] += (d2x - drop2Pos[0]) * 2.4 * dt;
+      drop2Vel[1] += (d2y - drop2Pos[1]) * 2.4 * dt;
+      drop2Vel[2] += (d2z - drop2Pos[2]) * 2.4 * dt;
+      const dd2 = Math.exp(-1.9 * dt);
+      drop2Vel[0] *= dd2;
+      drop2Vel[1] *= dd2;
+      drop2Vel[2] *= dd2;
+      drop2Pos[0] += drop2Vel[0] * dt;
+      drop2Pos[1] += drop2Vel[1] * dt;
+      drop2Pos[2] += drop2Vel[2] * dt;
+      const d2m = Math.hypot(drop2Pos[0], drop2Pos[1], drop2Pos[2]);
+      if (d2m > 0.2) {
+        drop2Pos[0] = (drop2Pos[0] / d2m) * 0.2;
+        drop2Pos[1] = (drop2Pos[1] / d2m) * 0.2;
+        drop2Pos[2] = (drop2Pos[2] / d2m) * 0.2;
+      }
+
       agitation = Math.min(
-        1.5,
-        0.5 * (Math.abs(sloshVel[0]) + Math.abs(sloshVel[2]))
-          + 0.1 * Math.hypot(omega[0], omega[1], omega[2]),
+        1.2,
+        1.5 *
+          (Math.hypot(blobOffVel[0], blobOffVel[1], blobOffVel[2]) + tm * 0.5) +
+          0.1 * Math.hypot(omega[0], omega[1], omega[2]),
       );
     } else {
       agitation = Math.max(0, agitation - dt * 4);
@@ -530,13 +612,13 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     if (broken) {
       breakT += dt;
       for (let i = 0; i < SPILL_COUNT; i++) {
-        if (spillBorn[i] < 0 && breakT >= (i / SPILL_COUNT) * 0.375) spillBorn[i] = breakT;
+        if (spillBorn[i] < 0 && breakT >= (i / SPILL_COUNT) * 0.1875) spillBorn[i] = breakT;
         const born = spillBorn[i];
         let s = 0;
         let spin = 0;
         if (born >= 0) {
           const age = breakT - born;
-          if (age <= 0.75) {
+          if (age <= 0.375) {
             spillData[i * 5] = crackWorld[0] + spillVel[i * 3] * age;
             spillData[i * 5 + 1] =
               crackWorld[1] + spillVel[i * 3 + 1] * age - 0.5 * 5.5 * age * age;
@@ -548,7 +630,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
         spillData[i * 5 + 3] = s;
         spillData[i * 5 + 4] = spin;
       }
-      spillOpacity = Math.max(0, 1 - Math.max(0, breakT - 0.5) / 0.3);
+      spillOpacity = Math.max(0, 1 - Math.max(0, breakT - 0.25) / 0.15);
     }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, spillInstBuf);
@@ -594,7 +676,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     // crack flash via clear color
     let cr = 0.008, cg = 0.016, cb = 0.016;
     if (broken) {
-      const f = Math.min(1, Math.exp(-breakT * 14)) * 0.35;
+      const f = Math.min(1, Math.exp(-breakT * 28)) * 0.35;
       cr += f * 0.29;
       cg += f * 0.98;
       cb += f * 0.6;
@@ -607,7 +689,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     camPos[0] = 0;
     camPos[1] = CAM_Y;
     if (broken) {
-      const ck = 1 - Math.min(breakT / 0.25, 1);
+      const ck = 1 - Math.min(breakT / 0.125, 1);
       camPos[0] = Math.sin(t * 91.0) * 0.12 * ck;
       camPos[1] = CAM_Y + Math.cos(t * 84.0) * 0.09 * ck;
     }
@@ -628,30 +710,24 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.depthMask(true);
 
     if (!broken) {
-      // slosh rotation: map canister-local up (0,1,0) onto sloshUp
-      const sy = Math.max(-1, Math.min(1, sloshUp[1]));
-      const angle = Math.acos(sy);
-      if (angle < 0.001) {
+      // main blob tilt: lazy viscous response to spin + organic wobble
+      const tm = Math.hypot(tiltVec[0], tiltVec[1], tiltVec[2]);
+      if (tm < 0.001) {
         mat4Translation(sloshM, [0, 0, 0]);
-      } else if (angle > Math.PI - 0.001) {
-        quatFromAxisAngle(tmpQ, [1, 0, 0], Math.PI);
-        mat4FromQuat(sloshM, tmpQ);
       } else {
-        const ax = sloshUp[2];
-        const az = -sloshUp[0];
-        const al = Math.hypot(ax, az);
-        quatFromAxisAngle(tmpQ, [ax / al, 0, az / al], angle);
+        quatFromAxisAngle(tmpQ, [tiltVec[0] / tm, tiltVec[1] / tm, tiltVec[2] / tm], tm);
         mat4FromQuat(sloshM, tmpQ);
+      }
+      const wx = Math.sin(t * 0.9 + 1.0) * 0.07;
+      const wz = Math.cos(t * 0.7 + 2.5) * 0.07;
+      const wAngle = Math.hypot(wx, wz);
+      if (wAngle > 0.0001) {
+        quatFromAxisAngle(tmpQ, [wx / wAngle, 0, wz / wAngle], wAngle);
+        mat4FromQuat(tmpB, tmpQ);
+        mat4Multiply(sloshM, sloshM, tmpB);
       }
 
       gl.useProgram(liquidP);
-      // liquidModel = world * sloshM * T(LIQUID_Y) — pivots around the vial
-      // center so the volume swings toward the low end when tilted
-      mat4Translation(tmpB, [0, LIQUID_Y, 0]);
-      mat4Multiply(tmpA, sloshM, tmpB);
-      mat4Multiply(objM, world, tmpA);
-      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
-      gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
       gl.uniform1f(uLiquid.uTime, t);
       gl.uniform1f(uLiquid.uScroll, scroll);
       gl.uniform1f(uLiquid.uAgitation, agitation);
@@ -659,8 +735,28 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glyphTex);
       gl.uniform1i(uLiquid.uTex, 0);
-      gl.bindVertexArray(liquidMesh.vao);
-      gl.drawElements(gl.TRIANGLES, liquidMesh.count, gl.UNSIGNED_SHORT, 0);
+
+      const drawLiquidMesh = (mesh: GpuMesh, offset: Vec3, rotM: Float32Array) => {
+        mat4Translation(tmpB, offset);
+        mat4Multiply(tmpA, rotM, tmpB);
+        mat4Multiply(objM, world, tmpA);
+        gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+        gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+      };
+
+      drawLiquidMesh(blobMesh, blobOffset, sloshM);
+
+      // droplet 1: slow tumble + wander
+      quatFromAxisAngle(tmpQ, DROP1_AXIS, t * 0.45);
+      mat4FromQuat(sloshM, tmpQ);
+      drawLiquidMesh(drop1Mesh, drop1Pos, sloshM);
+
+      // droplet 2: slow tumble + wander (opposite sense)
+      quatFromAxisAngle(tmpQ, DROP2_AXIS, t * 0.6);
+      mat4FromQuat(sloshM, tmpQ);
+      drawLiquidMesh(drop2Mesh, drop2Pos, sloshM);
     }
 
     gl.useProgram(solidP);
@@ -676,7 +772,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
     // ---- broken halves (semi-transparent shards) ----
     if (broken) {
-      const k = easeOut(breakT / 0.5);
+      const k = easeOut(breakT / 0.25);
       const opacity = 0.62 * (1 - k * 0.75);
       gl.enable(gl.BLEND);
 

@@ -109,6 +109,58 @@ export function buildCylinder(
   };
 }
 
+/** Lat-long sphere, optionally squashed on Y to form a liquid blob. */
+export function buildSphere(
+  radius: number,
+  latSegs = 16,
+  longSegs = 24,
+  yScale = 1,
+): MeshData {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= latSegs; i++) {
+    const v = i / latSegs;
+    const theta = v * Math.PI;
+    const sinT = Math.sin(theta);
+    const cosT = Math.cos(theta);
+    for (let j = 0; j <= longSegs; j++) {
+      const u = j / longSegs;
+      const phi = u * Math.PI * 2;
+      const x = sinT * Math.cos(phi);
+      const y = cosT;
+      const z = sinT * Math.sin(phi);
+      positions.push(x * radius, y * radius * yScale, z * radius);
+      let nx = x / radius;
+      let ny = y / (radius * yScale);
+      let nz = z / radius;
+      const nl = Math.hypot(nx, ny, nz);
+      nx /= nl;
+      ny /= nl;
+      nz /= nl;
+      normals.push(nx, ny, nz);
+      uvs.push(u, v);
+    }
+  }
+
+  for (let i = 0; i < latSegs; i++) {
+    for (let j = 0; j < longSegs; j++) {
+      const a = i * (longSegs + 1) + j;
+      const b = a + longSegs + 1;
+      indices.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    uvs: new Float32Array(uvs),
+    indices: new Uint16Array(indices),
+  };
+}
+
 const crackNoise = (theta: number) =>
   0.06 * Math.sin(3 * theta + 1.3) +
   0.04 * Math.sin(7 * theta + 2.7) +
