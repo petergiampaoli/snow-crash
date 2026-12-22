@@ -44,14 +44,25 @@ layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUV;
 uniform mat4 uMVP;
 uniform mat4 uModel;
+uniform float uTime;
+uniform float uAgitation;
 out vec2 vUV;
 out vec3 vNormal;
 out vec3 vWorldPos;
 void main() {
   vUV = aUV;
+  // hot-wax motion: slow viscous waves concentrated at the meniscus
+  // (v=0 is the liquid surface)
+  float surf = smoothstep(0.3, 0.0, aUV.y);
+  float w = sin(uTime * 0.8 + aPos.y * 12.0) * 0.5
+    + sin(uTime * 0.5 + aPos.x * 9.0 + aPos.z * 7.0) * 0.5;
+  vec3 p = aPos;
+  p.y += w * 0.05 * surf * (0.6 + uAgitation * 0.7);
+  p.x *= 1.0 + 0.02 * sin(uTime * 0.6 + aPos.y * 10.0) * surf;
+  p.z *= 1.0 + 0.02 * cos(uTime * 0.7 + aPos.y * 11.0) * surf;
   vNormal = mat3(uModel) * aNormal;
-  vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  vWorldPos = (uModel * vec4(p, 1.0)).xyz;
+  gl_Position = uMVP * vec4(p, 1.0);
 }
 `;
 
@@ -141,9 +152,10 @@ void main() {
   // sweep around the flask as it rotates
   float dir = max(dot(n, normalize(uLightDir)), 0.0);
   float glint = fres * (0.3 + 0.8 * pow(dir, 1.6));
-  float alpha = clamp(uOpacity * (0.25 + fres * 1.9), 0.03, 0.95);
+  // glass is clearly translucent: visible tint at the center, brighter rim
+  float alpha = clamp(uOpacity * (0.55 + fres * 1.8), 0.08, 0.95);
   // dark green glass shell with cyan rim highlights
-  vec3 col = mix(vec3(0.02, 0.14, 0.09), vec3(0.13, 0.97, 0.92), glint);
+  vec3 col = mix(vec3(0.015, 0.10, 0.06), vec3(0.13, 0.97, 0.92), glint);
   fragColor = vec4(col, alpha);
 }
 `;

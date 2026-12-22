@@ -8,8 +8,9 @@ const PX_CENTER_Y = 504.5; // vertical center of the flask in image pixels
 const toWorld = (points: [number, number][]): [number, number][] =>
   points.map(([y, r]) => [(PX_CENTER_Y - y) * PX_SCALE, r * PX_SCALE]);
 
-// Flask shell outline: narrow neck, flare, barrel body, rounded bottom.
-// [image y, radius in px] — top to bottom.
+// Flask shell outline: narrow neck, flare, STRAIGHT body, rounded bottom.
+// [image y, radius in px] — top to bottom. (The apparent "bulge" in the
+// raw pixel outline was the liquid's glow bleeding past the glass edge.)
 const SHELL_PX: [number, number][] = [
   [191, 0],
   [196, 90],
@@ -19,31 +20,23 @@ const SHELL_PX: [number, number][] = [
   [212, 94],
   [216, 94],
   [220, 93],
-  [224, 127],
-  [228, 157],
-  [236, 162],
-  [244, 166],
-  [276, 165],
-  [300, 164],
-  [332, 164],
-  [356, 169],
-  [388, 186],
-  [428, 193],
-  [468, 198],
-  [528, 201],
-  [592, 197],
-  [660, 197],
-  [700, 192],
-  [748, 176],
-  [784, 158],
-  [800, 157],
-  [807, 90],
-  [811, 40],
+  [224, 120],
+  [228, 155],
+  [236, 166],
+  [300, 166],
+  [500, 166],
+  [660, 166],
+  [700, 165],
+  [740, 156],
+  [770, 138],
+  [795, 105],
+  [806, 60],
+  [811, 25],
   [813, 0],
 ];
 
-// Liquid mass: bright-region envelope. Fills from just below the neck's
-// flare down into the bottom dome, with a rounded meniscus at the top.
+// Liquid mass: opaque wax filling from just below the neck's flare down
+// into the bottom dome, with a rounded meniscus at the top.
 const LIQUID_PX: [number, number][] = [
   [296, 0],
   [304, 19],
@@ -51,18 +44,14 @@ const LIQUID_PX: [number, number][] = [
   [320, 80],
   [336, 114],
   [344, 150],
-  [400, 150],
-  [460, 152],
-  [560, 148],
+  [460, 150],
   [660, 148],
-  [700, 155],
-  [740, 154],
-  [748, 120],
-  [756, 80],
-  [764, 60],
-  [772, 40],
-  [780, 20],
-  [784, 0],
+  [700, 150],
+  [740, 145],
+  [756, 110],
+  [770, 70],
+  [778, 30],
+  [782, 0],
 ];
 
 export const SHELL_PROFILE: [number, number][] = toWorld(SHELL_PX);

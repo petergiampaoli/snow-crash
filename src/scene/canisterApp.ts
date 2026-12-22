@@ -247,7 +247,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     glyphCtx.fillRect(0, 0, glyphCanvas.width, glyphCanvas.height);
     glyphCtx.fillStyle = '#ffffff';
     for (let i = 0; i < glyphCols; i++) {
-      if (Math.random() < 0.85) drops[i] += Math.random() < 0.15 ? 2 : 1;
+      if (Math.random() < 0.2) drops[i] += Math.random() < 0.15 ? 2 : 1;
       if (drops[i] * glyphCell > glyphCanvas.height + glyphCell * 4) drops[i] = -4;
       const ch = GLYPHS[(Math.random() * GLYPHS.length) | 0];
       glyphCtx.fillText(ch, i * glyphCell + glyphCell / 2, drops[i] * glyphCell);
@@ -518,7 +518,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     shakeR[1] = Math.sin(t * 89.7) * amp * 1.7;
     shakeR[2] = Math.sin(t * 103.1) * amp * 1.7;
 
-    scroll += dt * 0.008;
+    scroll += dt * 0.004;
     agitation = Math.min(1, 0.06 + 0.15 * Math.hypot(omega[0], omega[1], omega[2]) + pressure * 0.3);
 
     if (broken) {
