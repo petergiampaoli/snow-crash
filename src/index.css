@@ -31,11 +31,20 @@ body {
   cursor: default;
 }
 
+.canister-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
 /* Dot-matrix printer label under the canister */
 .try-me {
   position: absolute;
   left: 50%;
-  top: 71%;
+  top: 93%;
   transform: translate(-50%, -50%);
   font-weight: bold;
   font-size: 30px;
@@ -82,6 +91,18 @@ body {
   to {
     opacity: 1;
   }
+}
+
+.error-screen {
+  position: absolute;
+  inset: 0;
+  padding: 24px;
+  color: #ff4d4d;
+  background: #020404;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 14px;
+  white-space: pre-wrap;
+  z-index: 10;
 }
 
 .vignette {

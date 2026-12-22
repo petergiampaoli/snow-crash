@@ -21,7 +21,7 @@ There is no exit button and no countdown. To stop the piece, close the tab or na
 ## Stack
 
 - Vite + React + TypeScript
-- three.js via @react-three/fiber
+- Custom WebGL2 renderer (~10 KB of hand-rolled GL — no 3D framework)
 - Procedural GLSL matrix liquid (scanlines, chromatic aberration, phosphor flicker)
 - Canvas-based QR flood engine
 
