@@ -117,19 +117,25 @@ const crackNoise = (theta: number) =>
 
 /**
  * One half of the shattered vial: an open glass shell from the jagged
- * crack plane to one end (yEnd = ±1.7), plus a flat end-cap disc.
+ * crack plane to one end, plus a flat end-cap disc.
  * Both halves share the same crackNoise so their edges interlock.
  */
-export function buildHalf(radius: number, crackY: number, top: boolean, segs = 48): MeshData {
+export function buildHalf(
+  radius: number,
+  crackY: number,
+  top: boolean,
+  segs = 48,
+  yEnd?: number,
+): MeshData {
   const RINGS = 12;
-  const yEnd = top ? 1.7 : -1.7;
+  const end = yEnd ?? (top ? 1.7 : -1.7);
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i <= RINGS; i++) {
     const t = i / RINGS;
-    const y = top ? crackY + (yEnd - crackY) * t : crackY - (crackY - yEnd) * t;
+    const y = top ? crackY + (end - crackY) * t : crackY - (crackY - end) * t;
     for (let j = 0; j <= segs; j++) {
       const theta = (j / segs) * Math.PI * 2;
       let vy = y;
@@ -148,11 +154,11 @@ export function buildHalf(radius: number, crackY: number, top: boolean, segs = 4
 
   // end cap disc
   const capCenter = positions.length / 3;
-  positions.push(0, yEnd, 0);
+  positions.push(0, end, 0);
   uvs.push(0.5, 0.5);
   for (let j = 0; j <= segs; j++) {
     const theta = (j / segs) * Math.PI * 2;
-    positions.push(Math.cos(theta) * radius, yEnd, Math.sin(theta) * radius);
+    positions.push(Math.cos(theta) * radius, end, Math.sin(theta) * radius);
     uvs.push(0.5 + 0.5 * Math.cos(theta), 0.5 + 0.5 * Math.sin(theta));
   }
   for (let j = 0; j < segs; j++) {

@@ -35,7 +35,7 @@ export default function App() {
 
   const handleBreak = () => {
     setPhase((p) => (p === 'idle' ? 'breaking' : p));
-    timer.current = window.setTimeout(() => setPhase('flood'), 1700);
+    timer.current = window.setTimeout(() => setPhase('flood'), 900);
   };
 
   return (

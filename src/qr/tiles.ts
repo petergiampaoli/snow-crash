@@ -1,45 +1,80 @@
-// Decorative QR code tiles. The codes are random bit-matrices with finder
-// patterns, so they read as QR codes but do not encode anything valid.
+// Decorative QR code tiles. The codes are random bit-matrices with
+// randomized grid sizes, finder-pattern counts/sizes/positions, timing
+// patterns, and occasional inversion — so they read as QR codes without
+// encoding anything valid, and no two tiles look alike.
 
-export const QR_MODULES = 21;
 export const FLOOD_COLS = 50;
-export const FLOOD_SCROLL_PX_PER_SEC = 130;
+export const FLOOD_SCROLL_PX_PER_SEC = 260;
 
-export function makeQRGrid(): Uint8Array {
-  const n = QR_MODULES;
-  const g = new Uint8Array(n * n);
-  for (let i = 0; i < g.length; i++) g[i] = Math.random() < 0.5 ? 1 : 0;
+export interface QRGrid {
+  n: number;
+  grid: Uint8Array;
+  inverted: boolean;
+}
+
+export function makeQRGrid(): QRGrid {
+  const n = 17 + 2 * Math.floor(Math.random() * 4); // 17, 19, 21, 23
+  const grid = new Uint8Array(n * n);
+  for (let i = 0; i < grid.length; i++) grid[i] = Math.random() < 0.5 ? 1 : 0;
+
+  const finderSize = Math.random() < 0.5 ? 5 : 7;
 
   const drawFinder = (r0: number, c0: number) => {
-    for (let r = 0; r < 7; r++) {
-      for (let c = 0; c < 7; c++) {
-        const border = r === 0 || r === 6 || c === 0 || c === 6;
-        const core = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        g[(r0 + r) * n + (c0 + c)] = border || core ? 1 : 0;
+    const f = finderSize;
+    for (let r = 0; r < f; r++) {
+      for (let c = 0; c < f; c++) {
+        const border = r === 0 || r === f - 1 || c === 0 || c === f - 1;
+        const core = r >= 2 && r <= f - 3 && c >= 2 && c <= f - 3;
+        grid[(r0 + r) * n + (c0 + c)] = border || core ? 1 : 0;
       }
     }
     // white separator ring
-    for (let r = -1; r <= 7; r++) {
-      for (let c = -1; c <= 7; c++) {
+    for (let r = -1; r <= f; r++) {
+      for (let c = -1; c <= f; c++) {
         const rr = r0 + r;
         const cc = c0 + c;
         if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
-        if (r < 0 || r > 6 || c < 0 || c > 6) g[rr * n + cc] = 0;
+        if (r < 0 || r > f - 1 || c < 0 || c > f - 1) grid[rr * n + cc] = 0;
       }
     }
   };
 
-  drawFinder(0, 0);
-  drawFinder(0, n - 7);
-  drawFinder(n - 7, 0);
+  // randomized subset of corners, in random order
+  const corners: [number, number][] = [
+    [0, 0],
+    [0, n - finderSize],
+    [n - finderSize, 0],
+  ];
+  for (let i = corners.length - 1; i > 0; i--) {
+    const j = (Math.random() * (i + 1)) | 0;
+    const tmp = corners[i];
+    corners[i] = corners[j];
+    corners[j] = tmp;
+  }
+  const roll = Math.random();
+  let keep: number;
+  if (roll < 0.12) keep = 0;
+  else if (roll < 0.45) keep = 1;
+  else if (roll < 0.8) keep = 2;
+  else keep = 3;
+  for (let i = 0; i < keep; i++) drawFinder(corners[i][0], corners[i][1]);
 
-  // timing patterns
-  for (let i = 8; i < n - 8; i++) {
-    g[6 * n + i] = i % 2 === 0 ? 1 : 0;
-    g[i * n + 6] = i % 2 === 0 ? 1 : 0;
+  // randomized timing pattern
+  if (Math.random() < 0.7) {
+    const t0 = 6;
+    for (let i = 8; i < n - 8; i++) {
+      grid[t0 * n + i] = i % 2 === 0 ? 1 : 0;
+      grid[i * n + t0] = i % 2 === 0 ? 1 : 0;
+    }
   }
 
-  return g;
+  // occasional inversion: white modules on black
+  const inverted = Math.random() < 0.18;
+  if (inverted) {
+    for (let i = 0; i < grid.length; i++) grid[i] = grid[i] === 1 ? 0 : 1;
+  }
+
+  return { n, grid, inverted };
 }
 
 export function makeTileCanvas(size = 84): HTMLCanvasElement {
@@ -47,14 +82,14 @@ export function makeTileCanvas(size = 84): HTMLCanvasElement {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#ffffff';
+  const { n, grid, inverted } = makeQRGrid();
+  ctx.fillStyle = inverted ? '#000000' : '#ffffff';
   ctx.fillRect(0, 0, size, size);
-  const grid = makeQRGrid();
-  const m = size / QR_MODULES;
-  ctx.fillStyle = '#000000';
-  for (let r = 0; r < QR_MODULES; r++) {
-    for (let c = 0; c < QR_MODULES; c++) {
-      if (grid[r * QR_MODULES + c]) {
+  ctx.fillStyle = inverted ? '#ffffff' : '#000000';
+  const m = size / n;
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (grid[r * n + c]) {
         ctx.fillRect(Math.floor(c * m), Math.floor(r * m), Math.ceil(m), Math.ceil(m));
       }
     }

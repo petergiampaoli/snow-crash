@@ -186,3 +186,18 @@ export function quatNormalize(q: Quat): Quat {
   }
   return q;
 }
+
+/** Rotate a vector by a quaternion: v' = q * v * q⁻¹. */
+export function quatRotateVector(out: Vec3, q: Quat, v: Vec3): Vec3 {
+  const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+  const vx = v[0], vy = v[1], vz = v[2];
+  // t = 2 * (q.xyz × v)
+  const tx = 2 * (qy * vz - qz * vy);
+  const ty = 2 * (qz * vx - qx * vz);
+  const tz = 2 * (qx * vy - qy * vx);
+  // v' = v + w*t + q.xyz × t
+  out[0] = vx + qw * tx + (qy * tz - qz * ty);
+  out[1] = vy + qw * ty + (qz * tx - qx * tz);
+  out[2] = vz + qw * tz + (qx * ty - qy * tx);
+  return out;
+}

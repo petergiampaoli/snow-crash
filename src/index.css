@@ -44,7 +44,7 @@ body {
 .try-me {
   position: absolute;
   left: 50%;
-  top: 93%;
+  top: 82%;
   transform: translate(-50%, -50%);
   font-weight: bold;
   font-size: 30px;

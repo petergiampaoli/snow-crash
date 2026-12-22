@@ -8,6 +8,7 @@ import {
   quatFromAxisAngle,
   quatMultiply,
   quatNormalize,
+  quatRotateVector,
   type Quat,
   type Vec3,
 } from '../gl/math';
@@ -25,24 +26,25 @@ import {
 import { makeTileCanvas } from '../qr/tiles';
 import { HOLD_BREAK_SECONDS } from '../state';
 
-// ---- proportions: long slender vial ------------------------------------
-const GLASS_R = 0.35;
-const GLASS_H = 3.4;
-const LIQUID_R = 0.315;
-const LIQUID_H = 3.28;
-const CRACK_Y = -0.3;
-const CAP_R = 0.365;
+// ---- proportions: half-height slender vial -------------------------------
+const GLASS_R = 0.36;
+const GLASS_H = 1.7;
+const LIQUID_R = 0.325;
+const LIQUID_H = 0.7; // roughly half full
+const LIQUID_Y = -0.5; // liquid center, bottom half of the vial
+const CRACK_Y = -0.15;
+const CAP_R = 0.375;
 const CAP_H = 0.15;
-const CAP_Y = 1.775;
+const CAP_Y = 0.925;
 const KNOB_R = 0.19;
 const KNOB_H = 0.07;
-const KNOB_Y = 1.885;
-const SEAM_R = 0.343;
-const SEAM_Y = 1.62;
+const KNOB_Y = 1.005;
+const SEAM_R = 0.353;
+const SEAM_Y = 0.82;
 const SPILL_COUNT = 64;
 
-const CAM_Y = -0.2;
-const CAM_Z = 6.0;
+const CAM_Y = -0.12;
+const CAM_Z = 4.8;
 const FOV = (42 * Math.PI) / 180;
 
 const GLYPHS =
@@ -217,13 +219,13 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     { loc: 1, size: 3, data: seamGeo.normals },
   ]);
 
-  const halfTopGeo = buildHalf(GLASS_R, CRACK_Y, true);
+  const halfTopGeo = buildHalf(GLASS_R, CRACK_Y, true, 48, GLASS_H / 2);
   const halfTopMesh = uploadMesh(halfTopGeo, [
     { loc: 0, size: 3, data: halfTopGeo.positions },
     { loc: 1, size: 3, data: halfTopGeo.normals },
   ]);
 
-  const halfBottomGeo = buildHalf(GLASS_R, CRACK_Y, false);
+  const halfBottomGeo = buildHalf(GLASS_R, CRACK_Y, false, 48, -GLASS_H / 2);
   const halfBottomMesh = uploadMesh(halfBottomGeo, [
     { loc: 0, size: 3, data: halfBottomGeo.positions },
     { loc: 1, size: 3, data: halfBottomGeo.normals },
@@ -330,6 +332,13 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   let lastX = 0;
   let lastY = 0;
 
+  // liquid slosh state (canister-local frame)
+  const sloshUp: Vec3 = [0, 1, 0];
+  const sloshVel: Vec3 = [0, 0, 0];
+  const tmpV1: Vec3 = [0, 0, 0];
+  const tmpV2: Vec3 = [0, 0, 0];
+  const conjQ: Quat = [0, 0, 0, 1];
+
   const easeOut = (x: number) => 1 - Math.pow(1 - Math.min(Math.max(x, 0), 1), 3);
 
   // ---- input ------------------------------------------------------------
@@ -350,7 +359,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
-    const k = 0.0042;
+    const k = 0.02;
     omega[0] += -dy * k;
     omega[1] += dx * k;
     omega[2] += dx * dy * k * 0.02;
@@ -399,6 +408,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const objM = new Float32Array(16);
   const tmpA = new Float32Array(16);
   const tmpB = new Float32Array(16);
+  const sloshM = new Float32Array(16);
   const tmpQ: Quat = [0, 0, 0, 1];
 
   // ---- update -----------------------------------------------------------
@@ -423,6 +433,37 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     }
 
     bob[1] = broken ? 0 : Math.sin(t * 0.7) * 0.07;
+
+    // liquid slosh: world-up expressed in canister-local space, driven by
+    // a damped spring plus spin momentum, so the liquid splashes and moves
+    // inside the vial while it is dragged
+    if (!broken) {
+      conjQ[0] = -spinQuat[0];
+      conjQ[1] = -spinQuat[1];
+      conjQ[2] = -spinQuat[2];
+      conjQ[3] = spinQuat[3];
+      quatRotateVector(tmpV1, conjQ, [0, 1, 0]);
+      quatRotateVector(tmpV2, conjQ, omega);
+      const spring = 20;
+      const dampK = 5.5;
+      const kick = 2.0;
+      sloshVel[0] += (tmpV1[0] - sloshUp[0]) * spring * dt + tmpV2[0] * kick * dt;
+      sloshVel[1] += (tmpV1[1] - sloshUp[1]) * spring * dt + tmpV2[1] * kick * dt;
+      sloshVel[2] += (tmpV1[2] - sloshUp[2]) * spring * dt + tmpV2[2] * kick * dt;
+      const d = Math.exp(-dampK * dt);
+      sloshVel[0] *= d;
+      sloshVel[1] *= d;
+      sloshVel[2] *= d;
+      sloshUp[0] += sloshVel[0] * dt;
+      sloshUp[1] += sloshVel[1] * dt;
+      sloshUp[2] += sloshVel[2] * dt;
+      const sl = Math.hypot(sloshUp[0], sloshUp[1], sloshUp[2]);
+      if (sl > 1) {
+        sloshUp[0] /= sl;
+        sloshUp[1] /= sl;
+        sloshUp[2] /= sl;
+      }
+    }
 
     // pressure + escalating shake
     if (held && !broken) {
@@ -453,13 +494,13 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     if (broken) {
       breakT += dt;
       for (let i = 0; i < SPILL_COUNT; i++) {
-        if (spillBorn[i] < 0 && breakT >= (i / SPILL_COUNT) * 0.75) spillBorn[i] = breakT;
+        if (spillBorn[i] < 0 && breakT >= (i / SPILL_COUNT) * 0.375) spillBorn[i] = breakT;
         const born = spillBorn[i];
         let s = 0;
         let spin = 0;
         if (born >= 0) {
           const age = breakT - born;
-          if (age <= 1.5) {
+          if (age <= 0.75) {
             spillData[i * 5] = spillVel[i * 3] * age;
             spillData[i * 5 + 1] =
               CRACK_Y + spillVel[i * 3 + 1] * age - 0.5 * 5.5 * age * age;
@@ -471,7 +512,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
         spillData[i * 5 + 3] = s;
         spillData[i * 5 + 4] = spin;
       }
-      spillOpacity = Math.max(0, 1 - Math.max(0, breakT - 1.0) / 0.6);
+      spillOpacity = Math.max(0, 1 - Math.max(0, breakT - 0.5) / 0.3);
     }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, spillInstBuf);
@@ -517,7 +558,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     // crack flash via clear color
     let cr = 0.008, cg = 0.016, cb = 0.016;
     if (broken) {
-      const f = Math.min(1, Math.exp(-breakT * 7)) * 0.35;
+      const f = Math.min(1, Math.exp(-breakT * 14)) * 0.35;
       cr += f * 0.29;
       cg += f * 0.98;
       cb += f * 0.6;
@@ -530,7 +571,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     camPos[0] = 0;
     camPos[1] = CAM_Y;
     if (broken) {
-      const ck = 1 - Math.min(breakT / 0.5, 1);
+      const ck = 1 - Math.min(breakT / 0.25, 1);
       camPos[0] = Math.sin(t * 91.0) * 0.12 * ck;
       camPos[1] = CAM_Y + Math.cos(t * 84.0) * 0.09 * ck;
     }
@@ -550,17 +591,40 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.disable(gl.BLEND);
     gl.depthMask(true);
 
-    gl.useProgram(liquidP);
-    gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, world));
-    gl.uniformMatrix4fv(uLiquid.uModel, false, world);
-    gl.uniform1f(uLiquid.uTime, t);
-    gl.uniform1f(uLiquid.uScroll, scroll);
-    gl.uniform3fv(uLiquid.uLightDir, LIGHT_DIR);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, glyphTex);
-    gl.uniform1i(uLiquid.uTex, 0);
-    gl.bindVertexArray(liquidMesh.vao);
-    gl.drawElements(gl.TRIANGLES, liquidMesh.count, gl.UNSIGNED_SHORT, 0);
+    if (!broken) {
+      // slosh rotation: map canister-local up (0,1,0) onto sloshUp
+      const sy = Math.max(-1, Math.min(1, sloshUp[1]));
+      const angle = Math.acos(sy);
+      if (angle < 0.001) {
+        mat4Translation(sloshM, [0, 0, 0]);
+      } else if (angle > Math.PI - 0.001) {
+        quatFromAxisAngle(tmpQ, [1, 0, 0], Math.PI);
+        mat4FromQuat(sloshM, tmpQ);
+      } else {
+        const ax = sloshUp[2];
+        const az = -sloshUp[0];
+        const al = Math.hypot(ax, az);
+        quatFromAxisAngle(tmpQ, [ax / al, 0, az / al], angle);
+        mat4FromQuat(sloshM, tmpQ);
+      }
+
+      gl.useProgram(liquidP);
+      // liquidModel = world * sloshM * T(LIQUID_Y) — pivots around the vial
+      // center so the volume swings toward the low end when tilted
+      mat4Translation(tmpB, [0, LIQUID_Y, 0]);
+      mat4Multiply(tmpA, sloshM, tmpB);
+      mat4Multiply(objM, world, tmpA);
+      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+      gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
+      gl.uniform1f(uLiquid.uTime, t);
+      gl.uniform1f(uLiquid.uScroll, scroll);
+      gl.uniform3fv(uLiquid.uLightDir, LIGHT_DIR);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, glyphTex);
+      gl.uniform1i(uLiquid.uTex, 0);
+      gl.bindVertexArray(liquidMesh.vao);
+      gl.drawElements(gl.TRIANGLES, liquidMesh.count, gl.UNSIGNED_SHORT, 0);
+    }
 
     gl.useProgram(solidP);
     gl.uniform3fv(uSolid.uLightDir, LIGHT_DIR);
@@ -575,14 +639,14 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
     // ---- broken halves (semi-transparent shards) ----
     if (broken) {
-      const k = easeOut(breakT / 1.0);
+      const k = easeOut(breakT / 0.5);
       const opacity = 0.62 * (1 - k * 0.75);
       gl.enable(gl.BLEND);
 
       drawSolidMesh(
         halfTopMesh,
-        [0, 0.58 * k, 0],
-        [0.3 * k, 0.42 * k, 0.24 * k],
+        [0, 0.34 * k, 0],
+        [0.22 * k, 0.3 * k, 0.18 * k],
         METAL,
         NONE,
         0.4,
@@ -591,8 +655,8 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       );
       drawSolidMesh(
         halfBottomMesh,
-        [0, -0.52 * k, 0],
-        [-0.24 * k, -0.36 * k, -0.18 * k],
+        [0, -0.3 * k, 0],
+        [-0.18 * k, -0.26 * k, -0.14 * k],
         METAL,
         NONE,
         0.4,
@@ -600,10 +664,10 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
         opacity,
       );
       // half caps
-      drawSolidMesh(capTop, [0, 0.58 * k + CAP_Y, 0], null, METAL, NONE, 0.7, 40, opacity);
-      drawSolidMesh(knobTop, [0, 0.58 * k + KNOB_Y, 0], null, METAL_DARK, NONE, 0.5, 30, opacity);
-      drawSolidMesh(capBottom, [0, -0.52 * k - CAP_Y, 0], null, METAL, NONE, 0.7, 40, opacity);
-      drawSolidMesh(knobTop, [0, -0.52 * k - KNOB_Y, 0], null, METAL_DARK, NONE, 0.5, 30, opacity);
+      drawSolidMesh(capTop, [0, 0.34 * k + CAP_Y, 0], null, METAL, NONE, 0.7, 40, opacity);
+      drawSolidMesh(knobTop, [0, 0.34 * k + KNOB_Y, 0], null, METAL_DARK, NONE, 0.5, 30, opacity);
+      drawSolidMesh(capBottom, [0, -0.3 * k - CAP_Y, 0], null, METAL, NONE, 0.7, 40, opacity);
+      drawSolidMesh(knobTop, [0, -0.3 * k - KNOB_Y, 0], null, METAL_DARK, NONE, 0.5, 30, opacity);
 
       gl.disable(gl.BLEND);
     }
