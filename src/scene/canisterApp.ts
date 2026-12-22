@@ -12,7 +12,7 @@ import {
   type Quat,
   type Vec3,
 } from '../gl/math';
-import { buildCapsule, buildCapsuleHalf, type MeshData } from '../gl/geometry';
+import { buildCapsule, buildCapsuleHalf, buildSphere, type MeshData } from '../gl/geometry';
 import {
   FULL_FRAG,
   FULL_VERT,
@@ -20,33 +20,34 @@ import {
   GLASS_VERT,
   LIQUID_FRAG,
   LIQUID_VERT,
+  SHADOW_FRAG,
+  SHADOW_VERT,
   SPILL_FRAG,
   SPILL_VERT,
 } from '../gl/shaders';
 import { makeTileCanvas } from '../qr/tiles';
 import { HOLD_BREAK_SECONDS } from '../state';
 
-// ---- proportions: glowing green capsule (matches reference) --------------
+// ---- proportions: capsule with a floating liquid mass (matches refs) -----
 const SHELL_R = 0.55;
 const SHELL_H = 1.9;
-const CORE_R = 0.5;
-const CORE_H = 1.8;
+const BLOB_R = 0.47;
+const BLOB_YSCALE = 1.3; // tall ellipsoid filling ~2/3 of the capsule height
 const CRACK_Y = -0.15;
+const SHADOW_Y = -1.28;
 const SPILL_COUNT = 64;
 
-const CAM_Y = -0.12;
-const CAM_Z = 4.0;
+const CAM_Y = -0.1;
+const CAM_Z = 4.05;
 const FOV = (42 * Math.PI) / 180;
 
-const IDLE_TILT = (12 * Math.PI) / 180;
-const IDLE_AXIAL = 0.45; // rad/s, slow rotation about the capsule's own axis
+const IDLE_TILT = (5 * Math.PI) / 180;
+const IDLE_AXIAL = 0.35; // rad/s, slow rotation about the capsule's own axis
 
 const PIXEL_MIN_W = 240; // scene renders at >= this width, then upscaled
 
 const GLYPHS =
   'アイウエオカキクケコサシスセソタチツテトナニヌネノ0123456789ABCDEFXZ<>=+*#$%&';
-
-const LIGHT_DIR: Vec3 = [0.537, 0.715, 0.447];
 
 interface GpuMesh {
   vao: WebGLVertexArrayObject;
@@ -169,7 +170,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
   const liquidP = createProgram(LIQUID_VERT, LIQUID_FRAG);
   const uLiquid = getUniforms(liquidP, [
-    'uMVP', 'uModel', 'uTime', 'uScroll', 'uAgitation', 'uLightDir', 'uTex',
+    'uMVP', 'uModel', 'uTime', 'uScroll', 'uAgitation', 'uCamPos', 'uTex',
   ]);
 
   const glassP = createProgram(GLASS_VERT, GLASS_FRAG);
@@ -181,13 +182,16 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const fullP = createProgram(FULL_VERT, FULL_FRAG);
   const uFull = getUniforms(fullP, ['uTex']);
 
+  const shadowP = createProgram(SHADOW_VERT, SHADOW_FRAG);
+  const uShadow = getUniforms(shadowP, ['uMVP', 'uScale', 'uAlpha']);
+
   // ---- geometry ---------------------------------------------------------
 
-  const coreGeo = buildCapsule(CORE_R, CORE_H, 48, 36);
-  const coreMesh = uploadMesh(coreGeo, [
-    { loc: 0, size: 3, data: coreGeo.positions },
-    { loc: 1, size: 3, data: coreGeo.normals },
-    { loc: 2, size: 2, data: coreGeo.uvs },
+  const blobGeo = buildSphere(BLOB_R, 24, 36, BLOB_YSCALE);
+  const blobMesh = uploadMesh(blobGeo, [
+    { loc: 0, size: 3, data: blobGeo.positions },
+    { loc: 1, size: 3, data: blobGeo.normals },
+    { loc: 2, size: 2, data: blobGeo.uvs },
   ]);
 
   const shellGeo = buildCapsule(SHELL_R, SHELL_H, 48, 36);
@@ -208,12 +212,24 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     { loc: 1, size: 3, data: halfBottomGeo.normals },
   ]);
 
+  // floor shadow: horizontal quad in the XZ plane
+  const shadowGeo: MeshData = {
+    positions: new Float32Array([-0.8, 0, -0.8, 0.8, 0, -0.8, 0.8, 0, 0.8, -0.8, 0, 0.8]),
+    normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+    indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
+  };
+  const shadowMesh = uploadMesh(shadowGeo, [
+    { loc: 0, size: 3, data: shadowGeo.positions },
+    { loc: 1, size: 2, data: shadowGeo.uvs },
+  ]);
+
   // ---- textures ---------------------------------------------------------
 
-  // matrix rain on a small canvas, uploaded every frame
-  const glyphCols = 48;
-  const glyphRows = 72;
-  const glyphCell = 8;
+  // dense matrix rain on a small canvas, uploaded every frame
+  const glyphCols = 64;
+  const glyphRows = 96;
+  const glyphCell = 6;
   const glyphCanvas = document.createElement('canvas');
   glyphCanvas.width = glyphCols * glyphCell;
   glyphCanvas.height = glyphRows * glyphCell;
@@ -221,7 +237,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   if (!glyphCtx) throw new Error('2D canvas not supported');
   glyphCtx.fillStyle = '#000000';
   glyphCtx.fillRect(0, 0, glyphCanvas.width, glyphCanvas.height);
-  glyphCtx.font = 'bold 9px monospace';
+  glyphCtx.font = 'bold 7px monospace';
   glyphCtx.textAlign = 'center';
   glyphCtx.textBaseline = 'top';
   const drops = new Float32Array(glyphCols);
@@ -229,11 +245,11 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const glyphTex = canvasTexture(glyphCanvas);
 
   const advanceGlyphs = () => {
-    glyphCtx.fillStyle = 'rgba(0, 0, 0, 0.10)';
+    glyphCtx.fillStyle = 'rgba(0, 0, 0, 0.06)';
     glyphCtx.fillRect(0, 0, glyphCanvas.width, glyphCanvas.height);
     glyphCtx.fillStyle = '#ffffff';
     for (let i = 0; i < glyphCols; i++) {
-      if (Math.random() < 0.45) drops[i] += Math.random() < 0.18 ? 2 : 1;
+      if (Math.random() < 0.85) drops[i] += Math.random() < 0.15 ? 2 : 1;
       if (drops[i] * glyphCell > glyphCanvas.height + glyphCell * 4) drops[i] = -4;
       const ch = GLYPHS[(Math.random() * GLYPHS.length) | 0];
       glyphCtx.fillText(ch, i * glyphCell + glyphCell / 2, drops[i] * glyphCell);
@@ -362,6 +378,12 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const camPos: Vec3 = [0, CAM_Y, CAM_Z];
   const crackWorld: Vec3 = [0, CRACK_Y, 0];
 
+  // floating liquid blob drift (canister-local)
+  const blobOffset: Vec3 = [0, -0.06, 0];
+  const blobTilt: Vec3 = [0, 0, 0];
+  const tmpV2: Vec3 = [0, 0, 0];
+  const conjQ: Quat = [0, 0, 0, 1];
+
   let held = false;
   let holdTime = 0;
   let pressure = 0;
@@ -479,6 +501,40 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
     bob[1] = broken ? 0 : Math.sin(t * 0.7) * 0.07;
 
+    // floating liquid blob: slow wander + lazy response to spin
+    if (!broken) {
+      conjQ[0] = -spinQuat[0];
+      conjQ[1] = -spinQuat[1];
+      conjQ[2] = -spinQuat[2];
+      conjQ[3] = spinQuat[3];
+      quatRotateVector(tmpV2, conjQ, omega);
+
+      const kk = Math.min(1, dt * 3);
+      const dtx = Math.sin(t * 0.4 + 1.0) * 0.035 + tmpV2[0] * 0.045;
+      const dty = -0.06 + Math.sin(t * 0.5 + 2.0) * 0.03 + tmpV2[1] * 0.035;
+      const dtz = Math.cos(t * 0.45) * 0.035 + tmpV2[2] * 0.045;
+      blobOffset[0] += (dtx - blobOffset[0]) * kk;
+      blobOffset[1] += (dty - blobOffset[1]) * kk;
+      blobOffset[2] += (dtz - blobOffset[2]) * kk;
+      const om = Math.hypot(blobOffset[0], blobOffset[1], blobOffset[2]);
+      if (om > 0.06) {
+        blobOffset[0] = (blobOffset[0] / om) * 0.06;
+        blobOffset[1] = (blobOffset[1] / om) * 0.06;
+        blobOffset[2] = (blobOffset[2] / om) * 0.06;
+      }
+
+      const ts = Math.min(1, dt * 2.5);
+      blobTilt[0] += (tmpV2[0] * 0.12 - blobTilt[0]) * ts;
+      blobTilt[1] += (tmpV2[1] * 0.12 - blobTilt[1]) * ts;
+      blobTilt[2] += (tmpV2[2] * 0.12 - blobTilt[2]) * ts;
+      const btm = Math.hypot(blobTilt[0], blobTilt[1], blobTilt[2]);
+      if (btm > 0.2) {
+        blobTilt[0] = (blobTilt[0] / btm) * 0.2;
+        blobTilt[1] = (blobTilt[1] / btm) * 0.2;
+        blobTilt[2] = (blobTilt[2] / btm) * 0.2;
+      }
+    }
+
     // pressure + escalating shake
     if (held && !broken) {
       holdTime += dt;
@@ -504,8 +560,8 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     shakeR[1] = Math.sin(t * 89.7) * amp * 1.7;
     shakeR[2] = Math.sin(t * 103.1) * amp * 1.7;
 
-    scroll += dt * 0.006;
-    agitation = Math.min(1, 0.05 + 0.12 * Math.hypot(omega[0], omega[1], omega[2]) + pressure * 0.3);
+    scroll += dt * 0.008;
+    agitation = Math.min(1, 0.06 + 0.15 * Math.hypot(omega[0], omega[1], omega[2]) + pressure * 0.3);
 
     if (broken) {
       breakT += dt;
@@ -544,7 +600,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.viewport(0, 0, fboW, fboH);
 
     // crack flash via clear color
-    let cr = 0.02, cg = 0.027, cb = 0.043;
+    let cr = 0.016, cg = 0.02, cb = 0.039;
     if (broken) {
       const f = Math.min(1, Math.exp(-breakT * 28)) * 0.35;
       cr += f * 0.29;
@@ -556,8 +612,11 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
     mat4Perspective(proj, FOV, fboW / fboH, 0.1, 50);
 
+    // slow breathing push-in like the reference footage
+    const camZ = CAM_Z + 0.22 * Math.sin(t * 0.55);
     camPos[0] = 0;
     camPos[1] = CAM_Y;
+    camPos[2] = camZ;
     if (broken) {
       const ck = 1 - Math.min(breakT / 0.125, 1);
       camPos[0] = Math.sin(t * 91.0) * 0.12 * ck;
@@ -580,19 +639,27 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.depthMask(true);
 
     if (!broken) {
-      // glowing green core filling the capsule
+      // floating liquid blob inside the capsule
+      mat4Translation(tmpA, blobOffset);
+      const btm = Math.hypot(blobTilt[0], blobTilt[1], blobTilt[2]);
+      if (btm > 0.001) {
+        quatFromAxisAngle(tmpQ, [blobTilt[0] / btm, blobTilt[1] / btm, blobTilt[2] / btm], btm);
+        mat4FromQuat(tmpB, tmpQ);
+        mat4Multiply(tmpA, tmpA, tmpB);
+      }
+      mat4Multiply(objM, world, tmpA);
       gl.useProgram(liquidP);
-      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, world));
-      gl.uniformMatrix4fv(uLiquid.uModel, false, world);
+      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+      gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
       gl.uniform1f(uLiquid.uTime, t);
       gl.uniform1f(uLiquid.uScroll, scroll);
       gl.uniform1f(uLiquid.uAgitation, agitation);
-      gl.uniform3fv(uLiquid.uLightDir, LIGHT_DIR);
+      gl.uniform3fv(uLiquid.uCamPos, camPos);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glyphTex);
       gl.uniform1i(uLiquid.uTex, 0);
-      gl.bindVertexArray(coreMesh.vao);
-      gl.drawElements(gl.TRIANGLES, coreMesh.count, gl.UNSIGNED_SHORT, 0);
+      gl.bindVertexArray(blobMesh.vao);
+      gl.drawElements(gl.TRIANGLES, blobMesh.count, gl.UNSIGNED_SHORT, 0);
     }
 
     // ---- transparent pass ----
@@ -600,13 +667,22 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
 
+    // floor shadow under the capsule
+    gl.useProgram(shadowP);
+    mat4Translation(objM, [0, SHADOW_Y, 0]);
+    gl.uniformMatrix4fv(uShadow.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+    gl.uniform1f(uShadow.uScale, 0.85 + bob[1] * 0.5);
+    gl.uniform1f(uShadow.uAlpha, Math.max(0, 0.5 - (bob[1] + 0.07) * 1.2));
+    gl.bindVertexArray(shadowMesh.vao);
+    gl.drawElements(gl.TRIANGLES, shadowMesh.count, gl.UNSIGNED_SHORT, 0);
+
     if (!broken) {
       // dark green glass shell with cyan rim
       gl.useProgram(glassP);
       gl.uniformMatrix4fv(uGlass.uMVP, false, mat4Multiply(mvp, viewProj, world));
       gl.uniformMatrix4fv(uGlass.uModel, false, world);
       gl.uniform3fv(uGlass.uCamPos, camPos);
-      gl.uniform1f(uGlass.uOpacity, 0.55);
+      gl.uniform1f(uGlass.uOpacity, 0.5);
       gl.bindVertexArray(shellMesh.vao);
       gl.drawElements(gl.TRIANGLES, shellMesh.count, gl.UNSIGNED_SHORT, 0);
     }

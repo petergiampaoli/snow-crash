@@ -46,9 +46,11 @@ uniform mat4 uMVP;
 uniform mat4 uModel;
 out vec2 vUV;
 out vec3 vNormal;
+out vec3 vWorldPos;
 void main() {
   vUV = aUV;
   vNormal = mat3(uModel) * aNormal;
+  vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;
   gl_Position = uMVP * vec4(aPos, 1.0);
 }
 `;
@@ -57,16 +59,17 @@ export const LIQUID_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUV;
 in vec3 vNormal;
+in vec3 vWorldPos;
 uniform sampler2D uTex;
 uniform float uTime;
 uniform float uScroll;
 uniform float uAgitation;
-uniform vec3 uLightDir;
+uniform vec3 uCamPos;
 out vec4 fragColor;
 float hash(float n) { return fract(sin(n) * 43758.5453123); }
 void main() {
   vec2 uv = vUV;
-  uv.y = fract(uv.y - uScroll * (1.0 + uAgitation * 2.5));
+  uv.y = fract(uv.y - uScroll * (1.0 + uAgitation * 2.0));
 
   // horizontal chromatic aberration
   float ca = 0.0022;
@@ -75,23 +78,27 @@ void main() {
   float b = texture(uTex, uv - vec2(ca, 0.0)).g;
 
   // vintage CRT scanlines + phosphor flicker (agitated liquid churns)
-  float sl = 0.74 + 0.26 * sin(fract(uv.y * 130.0) * 6.2831853);
-  float flick = 0.9
-    + 0.1 * sin(uTime * 53.0 + hash(floor(uv.y * 130.0)) * 6.2831)
-    + uAgitation * 0.3 * sin(uTime * 37.0 + hash(floor(uv.x * 64.0)) * 6.2831);
+  float sl = 0.8 + 0.2 * sin(fract(uv.y * 150.0) * 6.2831853);
+  float flick = 0.92
+    + 0.08 * sin(uTime * 53.0 + hash(floor(uv.y * 150.0)) * 6.2831)
+    + uAgitation * 0.25 * sin(uTime * 37.0 + hash(floor(uv.x * 80.0)) * 6.2831);
 
-  // green liquid mass: deep green body, phosphor-green glyphs
+  // dense bright green liquid mass
   float lum = max(max(r, g), b);
-  vec3 body = vec3(0.012, 0.24, 0.11);
-  vec3 glow = vec3(0.06, 1.0, 0.17);
-  vec3 col = mix(body, glow, lum);
-  col *= 1.15 + uAgitation * 0.4;
+  vec3 body = vec3(0.004, 0.23, 0.09);
+  vec3 glow = vec3(0.10, 1.0, 0.25);
+  vec3 col = mix(body, glow, min(lum * 1.25, 1.0));
+
+  // fresnel darkening at the liquid's silhouette + cyan rim glint
+  vec3 n = normalize(vNormal);
+  vec3 v = normalize(uCamPos - vWorldPos);
+  float ndv = abs(dot(n, v));
+  float fres = pow(1.0 - ndv, 2.5);
+  col = mix(col, body * 0.6, fres * 0.85);
+  col += vec3(0.13, 0.97, 0.92) * pow(fres, 4.5) * 1.5;
+
   col *= sl * flick;
-
-  // cylindrical shading so the opaque liquid reads as a solid mass
-  float diff = 0.35 + 0.75 * max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);
-  col *= diff;
-
+  col *= 1.0 + uAgitation * 0.35;
   fragColor = vec4(col, 1.0);
 }
 `;
@@ -175,5 +182,29 @@ uniform sampler2D uTex;
 out vec4 fragColor;
 void main() {
   fragColor = texture(uTex, vUV);
+}
+`;
+
+export const SHADOW_VERT = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUV;
+uniform mat4 uMVP;
+uniform float uScale;
+out vec2 vUV;
+void main() {
+  vUV = aUV;
+  gl_Position = uMVP * vec4(aPos * uScale, 1.0);
+}
+`;
+
+export const SHADOW_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform float uAlpha;
+out vec4 fragColor;
+void main() {
+  float d = distance(vUV, vec2(0.5));
+  float a = smoothstep(0.5, 0.06, d) * uAlpha;
+  fragColor = vec4(vec3(0.008, 0.05, 0.03), a);
 }
 `;
