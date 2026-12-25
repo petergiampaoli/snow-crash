@@ -96,14 +96,14 @@ void main() {
 
   // dense bright green liquid mass
   float lum = max(max(r, g), b);
-  vec3 body = vec3(0.0, 0.227, 0.082);
-  vec3 glow = vec3(0.07, 1.0, 0.19);
+  vec3 body = vec3(0.0, 0.42, 0.09);
+  vec3 glow = vec3(0.08, 1.0, 0.16);
   vec3 col = mix(body, glow, min(lum * 1.3, 1.0));
 
   // vertical distribution: dimmer at the meniscus, brightest low, with a
   // yellow-green tint near the base (matches the reference)
   float depth = vUV.y;
-  col *= 0.42 + 0.95 * smoothstep(0.02, 1.0, depth);
+  col *= 0.72 + 0.95 * smoothstep(0.02, 1.0, depth);
   vec3 lowTint = vec3(0.62, 0.92, 0.15);
   col = mix(col, col * lowTint * 1.35, smoothstep(0.5, 0.95, depth) * 0.75);
 
@@ -230,5 +230,29 @@ void main() {
   float d = distance(vUV, vec2(0.5));
   float a = smoothstep(0.5, 0.06, d) * uAlpha;
   fragColor = vec4(vec3(0.008, 0.05, 0.03), a);
+}
+`;
+
+/** Pixel-art reference decal mounted on the front of the rotatable model. */
+export const DECAL_VERT = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUV;
+uniform mat4 uMVP;
+out vec2 vUV;
+void main() {
+  vUV = aUV;
+  gl_Position = uMVP * vec4(aPos, 1.0);
+}
+`;
+
+export const DECAL_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform sampler2D uTex;
+uniform float uOpacity;
+out vec4 fragColor;
+void main() {
+  vec4 c = texture(uTex, vUV);
+  fragColor = vec4(c.rgb, c.a * uOpacity);
 }
 `;

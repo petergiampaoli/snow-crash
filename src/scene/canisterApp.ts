@@ -12,9 +12,11 @@ import {
   type Quat,
   type Vec3,
 } from '../gl/math';
-import { buildLathe, buildLatheHalf, type MeshData } from '../gl/geometry';
-import { CRACK_Y, LIQUID_PROFILE, SHADOW_R, SHADOW_X, SHADOW_Y, SHELL_PROFILE } from './profileData';
+import { buildBeveledBox, buildLatheHalf, type MeshData } from '../gl/geometry';
+import { CRACK_Y } from './profileData';
 import {
+  DECAL_FRAG,
+  DECAL_VERT,
   FULL_FRAG,
   FULL_VERT,
   GLASS_FRAG,
@@ -23,26 +25,41 @@ import {
   LIQUID_VERT,
   SHADOW_FRAG,
   SHADOW_VERT,
+  SOLID_FRAG,
+  SOLID_VERT,
   SPILL_FRAG,
   SPILL_VERT,
 } from '../gl/shaders';
 import { makeTileCanvas } from '../qr/tiles';
 import { HOLD_BREAK_SECONDS } from '../state';
+import referenceImageUrl from '../assets/canister.png';
 
-// ---- proportions: flask from extracted reference data --------------------
+// The reference is a layered industrial canister, not a symmetric capsule:
+// straight glass chamber, wide top/bottom housings, a small top block, and
+// bright green virus goop visible through the glass.
+const GLASS_W = 1.08;
+const GLASS_H = 2.15;
+const GLASS_D = 0.72;
+const GOOP_W = 0.84;
+const GOOP_D = 0.5;
+const GOOP_H = 1.48;
+const GOOP_Y = -0.15;
 const SPILL_COUNT = 64;
 
-const CAM_Y = -0.1;
-const CAM_Z = 4.0;
-const FOV = (42 * Math.PI) / 180;
+const CAM_Y = -0.04;
+const CAM_Z = 6.35;
+const FOV = (40 * Math.PI) / 180;
+const IDLE_AXIAL = 0.06;
+const PIXEL_MIN_W = 256;
 
-const IDLE_TILT = (5 * Math.PI) / 180;
-const IDLE_AXIAL = 0.35; // rad/s, slow rotation about the flask's own axis
-
-// light direction: from the upper left, so cyan rim glints favor the right
 const GLINT_DIR: Vec3 = [0.55, 0.5, 0.15];
-
-const PIXEL_MIN_W = 240; // scene renders at >= this width, then upscaled
+const METAL_DARK: Vec3 = [0.045, 0.085, 0.075];
+const METAL: Vec3 = [0.09, 0.15, 0.13];
+const METAL_LIGHT: Vec3 = [0.16, 0.25, 0.21];
+const GREEN_EDGE: Vec3 = [0.02, 0.58, 0.18];
+const GREEN_LIGHT: Vec3 = [0.04, 0.95, 0.26];
+const BLACK: Vec3 = [0.004, 0.008, 0.008];
+const NONE: Vec3 = [0, 0, 0];
 
 const GLYPHS =
   'アイウエオカキクケコサシスセソタチツテトナニヌネノ0123456789ABCDEFXZ<>=+*#$%&';
@@ -50,6 +67,16 @@ const GLYPHS =
 interface GpuMesh {
   vao: WebGLVertexArrayObject;
   count: number;
+}
+
+interface CanisterPart {
+  mesh: GpuMesh;
+  offset: Vec3;
+  base: Vec3;
+  emissive: Vec3;
+  spec: number;
+  shininess: number;
+  opacity: number;
 }
 
 export interface CanisterApp {
@@ -64,61 +91,60 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const vaos: WebGLVertexArrayObject[] = [];
   const programs: WebGLProgram[] = [];
   const textures: WebGLTexture[] = [];
+  let referenceTex: WebGLTexture | null = null;
   let fbo: WebGLFramebuffer | null = null;
   let fboTex: WebGLTexture | null = null;
   let fboDepth: WebGLRenderbuffer | null = null;
   let fboW = 0;
   let fboH = 0;
 
-  // ---- GL helpers -------------------------------------------------------
-
   const compileShader = (type: number, src: string): WebGLShader => {
-    const s = gl.createShader(type);
-    if (!s) throw new Error('Failed to create shader');
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-      throw new Error(gl.getShaderInfoLog(s) ?? 'Shader compile failed');
+    const shader = gl.createShader(type);
+    if (!shader) throw new Error('Failed to create shader');
+    gl.shaderSource(shader, src);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(shader) ?? 'Shader compile failed');
     }
-    return s;
+    return shader;
   };
 
   const createProgram = (vsSrc: string, fsSrc: string): WebGLProgram => {
-    const p = gl.createProgram();
-    if (!p) throw new Error('Failed to create program');
+    const program = gl.createProgram();
+    if (!program) throw new Error('Failed to create program');
     const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
     const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
-    gl.attachShader(p, vs);
-    gl.attachShader(p, fs);
-    gl.linkProgram(p);
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
     gl.deleteShader(vs);
     gl.deleteShader(fs);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(p) ?? 'Program link failed');
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) ?? 'Program link failed');
     }
-    programs.push(p);
-    return p;
+    programs.push(program);
+    return program;
   };
 
   const createBuffer = (
     data: Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer>,
     usage: number = gl.STATIC_DRAW,
   ): WebGLBuffer => {
-    const b = gl.createBuffer();
-    if (!b) throw new Error('Failed to create buffer');
-    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    const buffer = gl.createBuffer();
+    if (!buffer) throw new Error('Failed to create buffer');
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, usage);
-    buffers.push(b);
-    return b;
+    buffers.push(buffer);
+    return buffer;
   };
 
   const getUniforms = (
-    p: WebGLProgram,
+    program: WebGLProgram,
     names: string[],
   ): Record<string, WebGLUniformLocation | null> => {
-    const out: Record<string, WebGLUniformLocation | null> = {};
-    for (const n of names) out[n] = gl.getUniformLocation(p, n);
-    return out;
+    const uniforms: Record<string, WebGLUniformLocation | null> = {};
+    for (const name of names) uniforms[name] = gl.getUniformLocation(program, name);
+    return uniforms;
   };
 
   const uploadMesh = (
@@ -128,35 +154,33 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     const vao = gl.createVertexArray();
     if (!vao) throw new Error('Failed to create VAO');
     gl.bindVertexArray(vao);
-    for (const a of layout) {
-      createBuffer(a.data);
-      gl.enableVertexAttribArray(a.loc);
-      gl.vertexAttribPointer(a.loc, a.size, gl.FLOAT, false, 0, 0);
+    for (const attribute of layout) {
+      createBuffer(attribute.data);
+      gl.enableVertexAttribArray(attribute.loc);
+      gl.vertexAttribPointer(attribute.loc, attribute.size, gl.FLOAT, false, 0, 0);
     }
-    const ib = gl.createBuffer();
-    if (!ib) throw new Error('Failed to create index buffer');
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+    const indexBuffer = gl.createBuffer();
+    if (!indexBuffer) throw new Error('Failed to create index buffer');
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
-    buffers.push(ib);
+    buffers.push(indexBuffer);
     gl.bindVertexArray(null);
     vaos.push(vao);
     return { vao, count: mesh.indices.length };
   };
 
-  const canvasTexture = (cv: HTMLCanvasElement, filter = gl.LINEAR): WebGLTexture => {
-    const tex = gl.createTexture();
-    if (!tex) throw new Error('Failed to create texture');
-    gl.bindTexture(gl.TEXTURE_2D, tex);
+  const canvasTexture = (source: HTMLCanvasElement, filter: number = gl.LINEAR): WebGLTexture => {
+    const texture = gl.createTexture();
+    if (!texture) throw new Error('Failed to create texture');
+    gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-    textures.push(tex);
-    return tex;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    textures.push(texture);
+    return texture;
   };
-
-  // ---- renderer state ---------------------------------------------------
 
   gl.enable(gl.DEPTH_TEST);
   gl.depthFunc(gl.LEQUAL);
@@ -164,93 +188,173 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
 
-  // ---- programs ---------------------------------------------------------
-
+  const solidP = createProgram(SOLID_VERT, SOLID_FRAG);
+  const uSolid = getUniforms(solidP, [
+    'uMVP', 'uModel', 'uLightDir', 'uCamPos', 'uBaseColor', 'uEmissive',
+    'uSpecStrength', 'uShininess', 'uOpacity',
+  ]);
   const liquidP = createProgram(LIQUID_VERT, LIQUID_FRAG);
   const uLiquid = getUniforms(liquidP, [
     'uMVP', 'uModel', 'uTime', 'uScroll', 'uAgitation', 'uCamPos', 'uTex',
   ]);
-
   const glassP = createProgram(GLASS_VERT, GLASS_FRAG);
-  const uGlass = getUniforms(glassP, ['uMVP', 'uModel', 'uCamPos', 'uLightDir', 'uOpacity']);
-
+  const uGlass = getUniforms(glassP, [
+    'uMVP', 'uModel', 'uCamPos', 'uLightDir', 'uOpacity',
+  ]);
   const spillP = createProgram(SPILL_VERT, SPILL_FRAG);
   const uSpill = getUniforms(spillP, ['uMVP', 'uTex', 'uOpacity']);
-
   const fullP = createProgram(FULL_VERT, FULL_FRAG);
   const uFull = getUniforms(fullP, ['uTex']);
-
   const shadowP = createProgram(SHADOW_VERT, SHADOW_FRAG);
   const uShadow = getUniforms(shadowP, ['uMVP', 'uScale', 'uAlpha']);
+  const decalP = createProgram(DECAL_VERT, DECAL_FRAG);
+  const uDecal = getUniforms(decalP, ['uMVP', 'uTex', 'uOpacity']);
 
-  // ---- geometry: lathed directly from the reference outline -------------
+  const box = (w: number, h: number, d: number, bevel: number): GpuMesh => {
+    const data = buildBeveledBox(w, h, d, bevel);
+    return uploadMesh(data, [
+      { loc: 0, size: 3, data: data.positions },
+      { loc: 1, size: 3, data: data.normals },
+      { loc: 2, size: 2, data: data.uvs },
+    ]);
+  };
+  const solidBox = (w: number, h: number, d: number, bevel: number): GpuMesh => {
+    const data = buildBeveledBox(w, h, d, bevel);
+    return uploadMesh(data, [
+      { loc: 0, size: 3, data: data.positions },
+      { loc: 1, size: 3, data: data.normals },
+    ]);
+  };
 
-  const liquidGeo = buildLathe(LIQUID_PROFILE, 48);
-  const liquidMesh = uploadMesh(liquidGeo, [
-    { loc: 0, size: 3, data: liquidGeo.positions },
-    { loc: 1, size: 3, data: liquidGeo.normals },
-    { loc: 2, size: 2, data: liquidGeo.uvs },
+  // Main straight glass chamber and opaque goop volume.
+  const glassMesh = solidBox(GLASS_W, GLASS_H, GLASS_D, 0.055);
+  const goopMesh = box(GOOP_W, GOOP_H, GOOP_D, 0.045);
+  const goopTopMesh = box(0.86, 0.16, 0.51, 0.035);
+  const dripLongMesh = box(0.14, 0.72, 0.37, 0.035);
+  const dripLeftMesh = box(0.18, 0.48, 0.4, 0.04);
+  const dripRightMesh = box(0.105, 0.34, 0.3, 0.025);
+  const dripThinMesh = box(0.075, 0.42, 0.25, 0.018);
+
+  // Layered industrial housing matching the reference silhouette.
+  const topBandMesh = solidBox(1.68, 0.15, 0.84, 0.035);
+  const topCapMesh = solidBox(1.84, 0.34, 0.82, 0.075);
+  const topCapInsetMesh = solidBox(1.67, 0.1, 0.88, 0.025);
+  const topBlockMesh = solidBox(0.78, 0.25, 0.52, 0.045);
+  const bottomBandMesh = solidBox(1.62, 0.13, 0.86, 0.035);
+  const bottomCapMesh = solidBox(1.8, 0.34, 0.84, 0.075);
+  const bottomFootMesh = solidBox(1.5, 0.14, 0.76, 0.035);
+  const rimMesh = solidBox(1.12, 0.045, 0.76, 0.012);
+  const sideRailMesh = solidBox(0.06, 2.12, 0.075, 0.012);
+  const panelMesh = solidBox(0.38, 0.105, 0.025, 0.008);
+  const panelDarkMesh = solidBox(0.46, 0.15, 0.03, 0.012);
+  const screwMesh = solidBox(0.055, 0.055, 0.025, 0.008);
+  const sparkMesh = solidBox(0.028, 0.028, 0.028, 0.004);
+
+  const topHalfData = buildLatheHalf(
+    [[1.75, 0], [1.68, 0.42], [1.52, 0.62], [1.15, 0.78], [0.98, 0.52], [-0.15, 0.52]],
+    CRACK_Y,
+    true,
+  );
+  const bottomHalfData = buildLatheHalf(
+    [[-0.15, 0.52], [-1.12, 0.52], [-1.42, 0.76], [-1.62, 0.68], [-1.7, 0]],
+    CRACK_Y,
+    false,
+  );
+  const halfTopMesh = uploadMesh(topHalfData, [
+    { loc: 0, size: 3, data: topHalfData.positions },
+    { loc: 1, size: 3, data: topHalfData.normals },
+  ]);
+  const halfBottomMesh = uploadMesh(bottomHalfData, [
+    { loc: 0, size: 3, data: bottomHalfData.positions },
+    { loc: 1, size: 3, data: bottomHalfData.normals },
   ]);
 
-  const shellGeo = buildLathe(SHELL_PROFILE, 48);
-  const shellMesh = uploadMesh(shellGeo, [
-    { loc: 0, size: 3, data: shellGeo.positions },
-    { loc: 1, size: 3, data: shellGeo.normals },
-  ]);
-
-  const halfTopGeo = buildLatheHalf(SHELL_PROFILE, CRACK_Y, true);
-  const halfTopMesh = uploadMesh(halfTopGeo, [
-    { loc: 0, size: 3, data: halfTopGeo.positions },
-    { loc: 1, size: 3, data: halfTopGeo.normals },
-  ]);
-
-  const halfBottomGeo = buildLatheHalf(SHELL_PROFILE, CRACK_Y, false);
-  const halfBottomMesh = uploadMesh(halfBottomGeo, [
-    { loc: 0, size: 3, data: halfBottomGeo.positions },
-    { loc: 1, size: 3, data: halfBottomGeo.normals },
-  ]);
-
-  // floor shadow: horizontal quad in the XZ plane (±1 unit)
-  const shadowGeo: MeshData = {
+  // A soft floor shadow, rendered as a transparent quad.
+  const shadowData: MeshData = {
     positions: new Float32Array([-1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1]),
     normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
     uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
     indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
   };
-  const shadowMesh = uploadMesh(shadowGeo, [
-    { loc: 0, size: 3, data: shadowGeo.positions },
-    { loc: 1, size: 2, data: shadowGeo.uvs },
+  const shadowMesh = uploadMesh(shadowData, [
+    { loc: 0, size: 3, data: shadowData.positions },
+    { loc: 1, size: 2, data: shadowData.uvs },
   ]);
 
-  // ---- textures ---------------------------------------------------------
+  // The reference is used as a pixel-perfect front decal. It is processed
+  // into transparency so only the authored canister/glow remains visible;
+  // the decal is attached to the same world transform as the 3D model.
+  const decalData: MeshData = {
+    positions: new Float32Array([-2.6, -2.6, 0, 2.6, -2.6, 0, 2.6, 2.6, 0, -2.6, 2.6, 0]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    uvs: new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]),
+    indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
+  };
+  const decalMesh = uploadMesh(decalData, [
+    { loc: 0, size: 3, data: decalData.positions },
+    { loc: 1, size: 2, data: decalData.uvs },
+  ]);
+  const decalImage = new Image();
+  decalImage.onload = () => {
+    const source = document.createElement('canvas');
+    source.width = 512;
+    source.height = 512;
+    const ctx = source.getContext('2d');
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(decalImage, 0, 0, 512, 512);
+    const pixels = ctx.getImageData(0, 0, 512, 512);
+    const data = pixels.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const luminance = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+      // Reference background is #030409. Keep dark metal/glow, remove the
+      // empty black square around the artwork.
+      data[i + 3] = Math.round(Math.max(0, Math.min(1, (luminance - 0.018) / 0.075)) * 255);
+    }
+    ctx.putImageData(pixels, 0, 0);
+    referenceTex = canvasTexture(source, gl.NEAREST);
+  };
+  decalImage.src = referenceImageUrl;
 
-  // dense matrix rain on a small canvas, uploaded every frame
-  const glyphCols = 64;
-  const glyphRows = 96;
-  const glyphCell = 6;
+  const metalParts: CanisterPart[] = [
+    { mesh: topBandMesh, offset: [0, 1.08, 0], base: METAL_DARK, emissive: [0.0, 0.08, 0.018], spec: 0.55, shininess: 28, opacity: 1 },
+    { mesh: topCapMesh, offset: [0, 1.28, 0], base: METAL, emissive: [0.004, 0.025, 0.008], spec: 0.75, shininess: 34, opacity: 1 },
+    { mesh: topCapInsetMesh, offset: [0, 1.47, 0], base: METAL_DARK, emissive: [0.0, 0.02, 0.006], spec: 0.5, shininess: 30, opacity: 1 },
+    { mesh: topBlockMesh, offset: [0, 1.66, 0], base: METAL_LIGHT, emissive: [0.0, 0.035, 0.012], spec: 0.7, shininess: 36, opacity: 1 },
+    { mesh: bottomBandMesh, offset: [0, -1.13, 0], base: METAL_DARK, emissive: [0.0, 0.08, 0.018], spec: 0.55, shininess: 28, opacity: 1 },
+    { mesh: bottomCapMesh, offset: [0, -1.37, 0], base: METAL, emissive: [0.004, 0.025, 0.008], spec: 0.75, shininess: 34, opacity: 1 },
+    { mesh: bottomFootMesh, offset: [0, -1.61, 0], base: METAL_DARK, emissive: [0.0, 0.025, 0.01], spec: 0.5, shininess: 28, opacity: 1 },
+    { mesh: rimMesh, offset: [0, 0.99, 0], base: BLACK, emissive: GREEN_LIGHT, spec: 0.1, shininess: 10, opacity: 1 },
+    { mesh: rimMesh, offset: [0, -1.14, 0], base: BLACK, emissive: GREEN_LIGHT, spec: 0.1, shininess: 10, opacity: 1 },
+    { mesh: sideRailMesh, offset: [-0.56, -0.05, 0.39], base: METAL_DARK, emissive: [0.0, 0.09, 0.025], spec: 0.3, shininess: 20, opacity: 1 },
+    { mesh: sideRailMesh, offset: [0.56, -0.05, 0.39], base: METAL_DARK, emissive: [0.0, 0.09, 0.025], spec: 0.3, shininess: 20, opacity: 1 },
+  ];
+
+  // Matrix texture for the green goop.
   const glyphCanvas = document.createElement('canvas');
-  glyphCanvas.width = glyphCols * glyphCell;
-  glyphCanvas.height = glyphRows * glyphCell;
+  glyphCanvas.width = 384;
+  glyphCanvas.height = 576;
   const glyphCtx = glyphCanvas.getContext('2d');
   if (!glyphCtx) throw new Error('2D canvas not supported');
   glyphCtx.fillStyle = '#000000';
   glyphCtx.fillRect(0, 0, glyphCanvas.width, glyphCanvas.height);
-  glyphCtx.font = 'bold 7px monospace';
+  glyphCtx.font = 'bold 9px monospace';
   glyphCtx.textAlign = 'center';
   glyphCtx.textBaseline = 'top';
-  const drops = new Float32Array(glyphCols);
-  for (let i = 0; i < glyphCols; i++) drops[i] = (Math.random() * glyphRows) | 0;
+  const glyphDrops = new Float32Array(48);
+  for (let i = 0; i < glyphDrops.length; i++) glyphDrops[i] = (Math.random() * 72) | 0;
   const glyphTex = canvasTexture(glyphCanvas);
-
   const advanceGlyphs = () => {
-    glyphCtx.fillStyle = 'rgba(0, 0, 0, 0.06)';
+    glyphCtx.fillStyle = 'rgba(0, 0, 0, 0.045)';
     glyphCtx.fillRect(0, 0, glyphCanvas.width, glyphCanvas.height);
     glyphCtx.fillStyle = '#ffffff';
-    for (let i = 0; i < glyphCols; i++) {
-      if (Math.random() < 0.2) drops[i] += Math.random() < 0.15 ? 2 : 1;
-      if (drops[i] * glyphCell > glyphCanvas.height + glyphCell * 4) drops[i] = -4;
-      const ch = GLYPHS[(Math.random() * GLYPHS.length) | 0];
-      glyphCtx.fillText(ch, i * glyphCell + glyphCell / 2, drops[i] * glyphCell);
+    for (let i = 0; i < glyphDrops.length; i++) {
+      if (Math.random() < 0.3) glyphDrops[i] += Math.random() < 0.12 ? 2 : 1;
+      if (glyphDrops[i] * 8 > glyphCanvas.height + 32) glyphDrops[i] = -4;
+      glyphCtx.fillText(GLYPHS[(Math.random() * GLYPHS.length) | 0], i * 8 + 4, glyphDrops[i] * 8);
     }
     gl.bindTexture(gl.TEXTURE_2D, glyphTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, glyphCanvas);
@@ -258,25 +362,22 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
   const qrTex = canvasTexture(makeTileCanvas(96));
 
-  // ---- spill instancing -------------------------------------------------
-
+  // QR spill instancing.
   const spillData = new Float32Array(SPILL_COUNT * 5);
   const spillBorn = new Float32Array(SPILL_COUNT).fill(-1);
   const spillVel = new Float32Array(SPILL_COUNT * 3);
   const spillSpin = new Float32Array(SPILL_COUNT);
   for (let i = 0; i < SPILL_COUNT; i++) {
-    const ang = (i / SPILL_COUNT) * Math.PI * 2 + Math.random() * 0.2;
-    const speed = 1.1 + Math.random() * 2.0;
-    spillVel[i * 3] = Math.cos(ang) * speed;
+    const angle = (i / SPILL_COUNT) * Math.PI * 2 + Math.random() * 0.2;
+    const speed = 0.7 + Math.random() * 1.5;
+    spillVel[i * 3] = Math.cos(angle) * speed;
     spillVel[i * 3 + 1] = 0.7 + Math.random() * 1.3;
-    spillVel[i * 3 + 2] = Math.sin(ang) * speed;
+    spillVel[i * 3 + 2] = Math.sin(angle) * speed;
     spillSpin[i] = (Math.random() - 0.5) * 7;
   }
-
   const quadPos = new Float32Array([-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]);
   const quadUV = new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]);
   const quadIdx = new Uint16Array([0, 1, 2, 0, 2, 3]);
-
   const spillVao = gl.createVertexArray();
   if (!spillVao) throw new Error('Failed to create spill VAO');
   gl.bindVertexArray(spillVao);
@@ -304,12 +405,10 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   gl.bindVertexArray(null);
   vaos.push(spillVao);
 
-  // ---- pixel-blit fullscreen quad ---------------------------------------
-
+  // Fullscreen pixel blit.
   const fullPos = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
   const fullUV = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
   const fullIdx = new Uint16Array([0, 1, 2, 0, 2, 3]);
-
   const fullVao = gl.createVertexArray();
   if (!fullVao) throw new Error('Failed to create fullscreen VAO');
   gl.bindVertexArray(fullVao);
@@ -327,33 +426,26 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   gl.bindVertexArray(null);
   vaos.push(fullVao);
 
-  // ---- low-res framebuffer for the pixelated look ------------------------
-
   const ensureFbo = () => {
     const scale = Math.max(PIXEL_MIN_W / canvas.width, 0.3);
-    const w = Math.max(1, Math.floor(canvas.width * scale));
-    const h = Math.max(1, Math.floor(canvas.height * scale));
-    if (w === fboW && h === fboH && fbo) return;
-
+    const width = Math.max(1, Math.floor(canvas.width * scale));
+    const height = Math.max(1, Math.floor(canvas.height * scale));
+    if (width === fboW && height === fboH && fbo) return;
     if (fboTex) gl.deleteTexture(fboTex);
     if (fboDepth) gl.deleteRenderbuffer(fboDepth);
     if (fbo) gl.deleteFramebuffer(fbo);
-
     fbo = gl.createFramebuffer();
     fboTex = gl.createTexture();
     fboDepth = gl.createRenderbuffer();
     if (!fbo || !fboTex || !fboDepth) throw new Error('Failed to create pixel framebuffer');
-
     gl.bindTexture(gl.TEXTURE_2D, fboTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-
     gl.bindRenderbuffer(gl.RENDERBUFFER, fboDepth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
-
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, width, height);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboTex, 0);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, fboDepth);
@@ -361,20 +453,23 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       throw new Error('Pixel framebuffer incomplete');
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    fboW = w;
-    fboH = h;
+    fboW = width;
+    fboH = height;
   };
 
-  // ---- interaction state ------------------------------------------------
-
+  // ---- interaction / physics -------------------------------------------
   const spinQuat: Quat = [0, 0, 0, 1];
-  quatFromAxisAngle(spinQuat, [1, 0, 0], IDLE_TILT);
   const omega: Vec3 = [0, 0, 0];
   const bob: Vec3 = [0, 0, 0];
   const shakeP: Vec3 = [0, 0, 0];
   const shakeR: Vec3 = [0, 0, 0];
   const camPos: Vec3 = [0, CAM_Y, CAM_Z];
-  const crackWorld: Vec3 = [0, CRACK_Y, 0];
+  const crackWorld: Vec3 = [0, -0.15, 0];
+  const waxOffset: Vec3 = [0, 0, 0];
+  const waxRotation: Vec3 = [0, 0, 0];
+  const localOmega: Vec3 = [0, 0, 0];
+  const inverseSpin: Quat = [0, 0, 0, 1];
+  const tmpQ: Quat = [0, 0, 0, 1];
 
   let held = false;
   let holdTime = 0;
@@ -389,44 +484,32 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
   const easeOut = (x: number) => 1 - Math.pow(1 - Math.min(Math.max(x, 0), 1), 3);
 
-  // ---- input ------------------------------------------------------------
-
-  const onDown = (e: PointerEvent) => {
-    if (broken) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    canvas.setPointerCapture(e.pointerId);
+  const onDown = (event: PointerEvent) => {
+    if (broken || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    canvas.setPointerCapture(event.pointerId);
     held = true;
-    lastX = e.clientX;
-    lastY = e.clientY;
+    lastX = event.clientX;
+    lastY = event.clientY;
     canvas.style.cursor = 'grabbing';
   };
-
-  const onMove = (e: PointerEvent) => {
+  const onMove = (event: PointerEvent) => {
     if (!held || broken) return;
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    const k = 0.02;
-    omega[0] += -dy * k;
-    omega[1] += dx * k;
-    omega[2] += dx * dy * k * 0.02;
+    const dx = event.clientX - lastX;
+    const dy = event.clientY - lastY;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    const sensitivity = 0.02;
+    omega[0] += -dy * sensitivity;
+    omega[1] += dx * sensitivity;
+    omega[2] += dx * dy * sensitivity * 0.02;
   };
-
-  const onUp = (e: PointerEvent) => {
-    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+  const onUp = (event: PointerEvent) => {
+    if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     held = false;
     canvas.style.cursor = broken ? 'default' : 'grab';
   };
-
-  const onEnter = () => {
-    if (!broken) canvas.style.cursor = 'grab';
-  };
-
-  const onLeave = () => {
-    if (!held && !broken) canvas.style.cursor = 'default';
-  };
-
+  const onEnter = () => { if (!broken) canvas.style.cursor = 'grab'; };
+  const onLeave = () => { if (!held && !broken) canvas.style.cursor = 'default'; };
   canvas.addEventListener('pointerdown', onDown);
   canvas.addEventListener('pointermove', onMove);
   canvas.addEventListener('pointerup', onUp);
@@ -434,21 +517,15 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   canvas.addEventListener('pointerenter', onEnter);
   canvas.addEventListener('pointerleave', onLeave);
 
-  // ---- resize -----------------------------------------------------------
-
   const resize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = canvas.clientWidth || window.innerWidth;
-    const h = canvas.clientHeight || window.innerHeight;
-    canvas.width = Math.floor(w * dpr);
-    canvas.height = Math.floor(h * dpr);
+    canvas.width = Math.floor((canvas.clientWidth || window.innerWidth) * dpr);
+    canvas.height = Math.floor((canvas.clientHeight || window.innerHeight) * dpr);
     fboW = 0;
     fboH = 0;
   };
   resize();
   window.addEventListener('resize', resize);
-
-  // ---- matrices ---------------------------------------------------------
 
   const proj = new Float32Array(16);
   const view = new Float32Array(16);
@@ -458,20 +535,16 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const objM = new Float32Array(16);
   const tmpA = new Float32Array(16);
   const tmpB = new Float32Array(16);
-  const tmpQ: Quat = [0, 0, 0, 1];
+  const liquidLocal = new Float32Array(16);
 
-  // ---- update -----------------------------------------------------------
-
-  const update = (dt: number, t: number) => {
-    // floating spin with inertia
+  const update = (dt: number, time: number) => {
     const damp = Math.exp(-dt * 0.9);
     omega[0] *= damp;
     omega[1] *= damp;
     omega[2] *= damp;
-    const len = Math.hypot(omega[0], omega[1], omega[2]);
-    if (len > 1e-5) {
-      const axis: Vec3 = [omega[0] / len, omega[1] / len, omega[2] / len];
-      quatFromAxisAngle(tmpQ, axis, len * dt);
+    const speed = Math.hypot(omega[0], omega[1], omega[2]);
+    if (speed > 1e-5) {
+      quatFromAxisAngle(tmpQ, [omega[0] / speed, omega[1] / speed, omega[2] / speed], speed * dt);
       const next: Quat = [0, 0, 0, 1];
       quatMultiply(next, tmpQ, spinQuat);
       spinQuat[0] = next[0];
@@ -480,20 +553,33 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       spinQuat[3] = next[3];
       quatNormalize(spinQuat);
     }
-
-    // slow idle rotation about the capsule's own long axis
     quatFromAxisAngle(tmpQ, [0, 1, 0], IDLE_AXIAL * dt);
-    const nextAxial: Quat = [0, 0, 0, 1];
-    quatMultiply(nextAxial, spinQuat, tmpQ);
-    spinQuat[0] = nextAxial[0];
-    spinQuat[1] = nextAxial[1];
-    spinQuat[2] = nextAxial[2];
-    spinQuat[3] = nextAxial[3];
+    const idleNext: Quat = [0, 0, 0, 1];
+    quatMultiply(idleNext, spinQuat, tmpQ);
+    spinQuat[0] = idleNext[0];
+    spinQuat[1] = idleNext[1];
+    spinQuat[2] = idleNext[2];
+    spinQuat[3] = idleNext[3];
     quatNormalize(spinQuat);
+    bob[1] = broken ? 0 : Math.sin(time * 0.7) * 0.045;
 
-    bob[1] = broken ? 0 : Math.sin(t * 0.7) * 0.045;
+    // Viscous hot-wax lag: the goop moves inside the chamber instead of
+    // being welded to the shell when the user orbits the model.
+    inverseSpin[0] = -spinQuat[0];
+    inverseSpin[1] = -spinQuat[1];
+    inverseSpin[2] = -spinQuat[2];
+    inverseSpin[3] = spinQuat[3];
+    quatRotateVector(localOmega, inverseSpin, omega);
+    const targetX = Math.max(-0.06, Math.min(0.06, localOmega[1] * 0.018));
+    const targetZ = Math.max(-0.06, Math.min(0.06, -localOmega[0] * 0.018));
+    const waxLerp = Math.min(1, dt * 2.6);
+    waxOffset[0] += (targetX - waxOffset[0]) * waxLerp;
+    waxOffset[2] += (targetZ - waxOffset[2]) * waxLerp;
+    waxOffset[1] += (Math.sin(time * 0.55) * 0.018 - waxOffset[1]) * waxLerp;
+    waxRotation[0] += (localOmega[0] * 0.012 - waxRotation[0]) * waxLerp;
+    waxRotation[2] += (localOmega[1] * 0.012 - waxRotation[2]) * waxLerp;
+    agitation = Math.min(1, 0.04 + speed * 0.18 + pressure * 0.2);
 
-    // pressure + escalating shake
     if (held && !broken) {
       holdTime += dt;
       pressure = Math.min(1, holdTime / HOLD_BREAK_SECONDS);
@@ -510,80 +596,39 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       pressure = Math.max(0, pressure - dt * (broken ? 3.5 : 1.6));
     }
 
-    const amp = Math.pow(pressure, 2.6) * 0.13;
-    shakeP[0] = (Math.sin(t * 131.7) + Math.sin(t * 58.3)) * 0.5 * amp;
-    shakeP[1] = (Math.sin(t * 117.9) + Math.sin(t * 45.1)) * 0.5 * amp;
-    shakeP[2] = (Math.sin(t * 99.3) + Math.sin(t * 71.5)) * 0.5 * amp;
-    shakeR[0] = Math.sin(t * 121.3) * amp * 1.7;
-    shakeR[1] = Math.sin(t * 89.7) * amp * 1.7;
-    shakeR[2] = Math.sin(t * 103.1) * amp * 1.7;
-
-    scroll += dt * 0.004;
-    agitation = Math.min(1, 0.06 + 0.15 * Math.hypot(omega[0], omega[1], omega[2]) + pressure * 0.3);
+    const shake = Math.pow(pressure, 2.6) * 0.13;
+    shakeP[0] = (Math.sin(time * 131.7) + Math.sin(time * 58.3)) * 0.5 * shake;
+    shakeP[1] = (Math.sin(time * 117.9) + Math.sin(time * 45.1)) * 0.5 * shake;
+    shakeP[2] = (Math.sin(time * 99.3) + Math.sin(time * 71.5)) * 0.5 * shake;
+    shakeR[0] = Math.sin(time * 121.3) * shake * 1.7;
+    shakeR[1] = Math.sin(time * 89.7) * shake * 1.7;
+    shakeR[2] = Math.sin(time * 103.1) * shake * 1.7;
+    scroll += dt * 0.003;
 
     if (broken) {
       breakT += dt;
       for (let i = 0; i < SPILL_COUNT; i++) {
         if (spillBorn[i] < 0 && breakT >= (i / SPILL_COUNT) * 0.1875) spillBorn[i] = breakT;
-        const born = spillBorn[i];
-        let s = 0;
+        const age = spillBorn[i] < 0 ? -1 : breakT - spillBorn[i];
+        let scale = 0;
         let spin = 0;
-        if (born >= 0) {
-          const age = breakT - born;
-          if (age <= 0.375) {
-            spillData[i * 5] = crackWorld[0] + spillVel[i * 3] * age;
-            spillData[i * 5 + 1] =
-              crackWorld[1] + spillVel[i * 3 + 1] * age - 0.5 * 5.5 * age * age;
-            spillData[i * 5 + 2] = crackWorld[2] + spillVel[i * 3 + 2] * age;
-            s = Math.max(0.5 * (1 - age * 0.3), 0.05);
-            spin = spillSpin[i] * age;
-          }
+        if (age >= 0 && age <= 0.375) {
+          spillData[i * 5] = crackWorld[0] + spillVel[i * 3] * age;
+          spillData[i * 5 + 1] = crackWorld[1] + spillVel[i * 3 + 1] * age - 0.5 * 5.5 * age * age;
+          spillData[i * 5 + 2] = crackWorld[2] + spillVel[i * 3 + 2] * age;
+          scale = Math.max(0.5 * (1 - age * 0.3), 0.05);
+          spin = spillSpin[i] * age;
         }
-        spillData[i * 5 + 3] = s;
+        spillData[i * 5 + 3] = scale;
         spillData[i * 5 + 4] = spin;
       }
       spillOpacity = Math.max(0, 1 - Math.max(0, breakT - 0.25) / 0.15);
     }
-
     gl.bindBuffer(gl.ARRAY_BUFFER, spillInstBuf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, spillData);
   };
 
-  // ---- render -----------------------------------------------------------
-
-  const render = (t: number) => {
-    ensureFbo();
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.viewport(0, 0, fboW, fboH);
-
-    // crack flash via clear color
-    let cr = 0.016, cg = 0.02, cb = 0.039;
-    if (broken) {
-      const f = Math.min(1, Math.exp(-breakT * 28)) * 0.35;
-      cr += f * 0.29;
-      cg += f * 0.98;
-      cb += f * 0.6;
-    }
-    gl.clearColor(cr, cg, cb, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-    mat4Perspective(proj, FOV, fboW / fboH, 0.1, 50);
-
-    // slow breathing push-in like the reference footage
-    const camZ = CAM_Z + 0.22 * Math.sin(t * 0.55);
-    camPos[0] = 0;
-    camPos[1] = CAM_Y;
-    camPos[2] = camZ;
-    if (broken) {
-      const ck = 1 - Math.min(breakT / 0.125, 1);
-      camPos[0] = Math.sin(t * 91.0) * 0.12 * ck;
-      camPos[1] = CAM_Y + Math.cos(t * 84.0) * 0.09 * ck;
-    }
-    mat4LookAt(view, camPos, [0, 0, 0], [0, 1, 0]);
-    mat4Multiply(viewProj, proj, view);
-
-    // world = T(bob) * Q(spin) * T(shake) * E(shakeRot)
+  const setWorld = () => {
     mat4FromQuat(tmpA, spinQuat);
     mat4Translation(tmpB, bob);
     mat4Multiply(world, tmpB, tmpA);
@@ -591,62 +636,158 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     mat4Translation(tmpB, shakeP);
     mat4Multiply(tmpA, tmpB, tmpA);
     mat4Multiply(world, world, tmpA);
+  };
 
-    // ---- opaque pass ----
-    gl.disable(gl.BLEND);
+  const drawSolid = (part: CanisterPart, localOffset = part.offset, localRotation: Vec3 | null = null) => {
+    mat4Translation(tmpA, localOffset);
+    if (localRotation) {
+      mat4FromEuler(tmpB, localRotation[0], localRotation[1], localRotation[2]);
+      mat4Multiply(tmpA, tmpA, tmpB);
+    }
+    mat4Multiply(objM, world, tmpA);
+    gl.uniformMatrix4fv(uSolid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+    gl.uniformMatrix4fv(uSolid.uModel, false, objM);
+    gl.uniform3fv(uSolid.uBaseColor, part.base);
+    gl.uniform3fv(uSolid.uEmissive, part.emissive);
+    gl.uniform1f(uSolid.uSpecStrength, part.spec);
+    gl.uniform1f(uSolid.uShininess, part.shininess);
+    gl.uniform1f(uSolid.uOpacity, part.opacity);
+    gl.bindVertexArray(part.mesh.vao);
+    gl.drawElements(gl.TRIANGLES, part.mesh.count, gl.UNSIGNED_SHORT, 0);
+  };
+
+  const render = (time: number) => {
+    ensureFbo();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, fboW, fboH);
+    const cr = broken ? 0.025 : 0.012;
+    const cg = broken ? 0.045 : 0.018;
+    const cb = broken ? 0.034 : 0.025;
+    gl.clearColor(cr, cg, cb, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    mat4Perspective(proj, FOV, fboW / fboH, 0.1, 50);
+    camPos[0] = 0;
+    camPos[1] = CAM_Y;
+    camPos[2] = CAM_Z + 0.12 * Math.sin(time * 0.45);
+    if (broken) {
+      const cameraShake = 1 - Math.min(breakT / 0.13, 1);
+      camPos[0] = Math.sin(time * 91) * 0.12 * cameraShake;
+      camPos[1] = CAM_Y + Math.cos(time * 84) * 0.08 * cameraShake;
+    }
+    mat4LookAt(view, camPos, [0, 0, 0], [0, 1, 0]);
+    mat4Multiply(viewProj, proj, view);
+    setWorld();
+
+    // Ground shadow.
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.useProgram(shadowP);
+    mat4Translation(objM, [0.025, -1.82, 0]);
+    gl.uniformMatrix4fv(uShadow.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+    gl.uniform1f(uShadow.uScale, 0.72 + bob[1] * 0.4);
+    gl.uniform1f(uShadow.uAlpha, 0.42);
+    gl.bindVertexArray(shadowMesh.vao);
+    gl.drawElements(gl.TRIANGLES, shadowMesh.count, gl.UNSIGNED_SHORT, 0);
     gl.depthMask(true);
+    gl.disable(gl.BLEND);
 
+    // Opaque metal housing.
+    gl.useProgram(solidP);
+    gl.uniform3fv(uSolid.uLightDir, GLINT_DIR);
+    gl.uniform3fv(uSolid.uCamPos, camPos);
     if (!broken) {
-      // liquid mass lathed from the reference outline
+      for (const part of metalParts) drawSolid(part);
+      // front indicator panel and pixel screws
+      drawSolid({ mesh: panelDarkMesh, offset: [-0.25, 1.29, 0.405], base: BLACK, emissive: [0.0, 0.03, 0.01], spec: 0.2, shininess: 14, opacity: 1 });
+      drawSolid({ mesh: panelMesh, offset: [-0.25, 1.29, 0.425], base: GREEN_LIGHT, emissive: [0.0, 0.7, 0.08], spec: 0.1, shininess: 8, opacity: 1 });
+      drawSolid({ mesh: screwMesh, offset: [0.53, 1.28, 0.405], base: METAL_LIGHT, emissive: NONE, spec: 0.7, shininess: 35, opacity: 1 });
+      drawSolid({ mesh: screwMesh, offset: [-0.53, -1.37, 0.405], base: METAL_LIGHT, emissive: NONE, spec: 0.7, shininess: 35, opacity: 1 });
+      // pixel sparks around the chamber
+      const sparks: Vec3[] = [
+        [-0.73, 0.55, 0.18], [0.72, 0.42, 0.1], [-0.78, 0.12, 0.2],
+        [0.77, -0.12, 0.1], [-0.72, -0.48, 0.17], [0.75, -0.62, 0.08],
+        [-0.85, 0.72, 0.05], [0.86, 0.3, 0.04],
+      ];
+      for (let i = 0; i < sparks.length; i++) {
+        const blink = 0.25 + 0.75 * Math.max(0, Math.sin(time * (1.7 + i * 0.21) + i));
+        drawSolid({ mesh: sparkMesh, offset: sparks[i], base: GREEN_EDGE, emissive: [0.0, 0.55 * blink, 0.08 * blink], spec: 0, shininess: 1, opacity: blink });
+      }
+    }
+
+    // Opaque green virus goop. It is a straight volume with a pixelated
+    // meniscus and separate hanging drips, not a glass-colored shell.
+    if (!broken) {
       gl.useProgram(liquidP);
-      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, world));
-      gl.uniformMatrix4fv(uLiquid.uModel, false, world);
-      gl.uniform1f(uLiquid.uTime, t);
+      mat4FromEuler(tmpA, waxRotation[0], waxRotation[1], waxRotation[2]);
+      mat4Translation(tmpB, waxOffset);
+      mat4Multiply(liquidLocal, tmpB, tmpA);
+      mat4Multiply(objM, world, liquidLocal);
+      gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+      gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
+      gl.uniform1f(uLiquid.uTime, time);
       gl.uniform1f(uLiquid.uScroll, scroll);
       gl.uniform1f(uLiquid.uAgitation, agitation);
       gl.uniform3fv(uLiquid.uCamPos, camPos);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glyphTex);
       gl.uniform1i(uLiquid.uTex, 0);
-      gl.bindVertexArray(liquidMesh.vao);
-      gl.drawElements(gl.TRIANGLES, liquidMesh.count, gl.UNSIGNED_SHORT, 0);
+      const drawLiquid = (mesh: GpuMesh, offset: Vec3) => {
+        mat4Translation(tmpA, offset);
+        mat4Multiply(objM, world, tmpA);
+        mat4Multiply(objM, objM, liquidLocal);
+        gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+        gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+      };
+      drawLiquid(goopMesh, [0, GOOP_Y, 0]);
+      drawLiquid(goopTopMesh, [0, 0.64, 0]);
+      drawLiquid(dripLeftMesh, [-0.25, 0.54, 0.02]);
+      drawLiquid(dripLongMesh, [-0.08, 0.38, 0.04]);
+      drawLiquid(dripRightMesh, [0.16, 0.57, 0.0]);
+      drawLiquid(dripThinMesh, [0.29, 0.49, 0.07]);
     }
 
-    // ---- transparent pass ----
+    // Glass is the only translucent part of the canister.
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
-
-    // floor shadow under the flask (position/radius from the reference)
-    gl.useProgram(shadowP);
-    mat4Translation(objM, [SHADOW_X, SHADOW_Y, 0]);
-    gl.uniformMatrix4fv(uShadow.uMVP, false, mat4Multiply(mvp, viewProj, objM));
-    gl.uniform1f(uShadow.uScale, SHADOW_R + bob[1] * 0.35);    gl.uniform1f(uShadow.uAlpha, Math.max(0, 0.45 - (bob[1] + 0.045) * 1.2));
-    gl.bindVertexArray(shadowMesh.vao);
-    gl.drawElements(gl.TRIANGLES, shadowMesh.count, gl.UNSIGNED_SHORT, 0);
-
     if (!broken) {
-      // dark green glass shell with directional cyan rim glints
       gl.useProgram(glassP);
       gl.uniformMatrix4fv(uGlass.uMVP, false, mat4Multiply(mvp, viewProj, world));
       gl.uniformMatrix4fv(uGlass.uModel, false, world);
       gl.uniform3fv(uGlass.uCamPos, camPos);
       gl.uniform3fv(uGlass.uLightDir, GLINT_DIR);
-      gl.uniform1f(uGlass.uOpacity, 0.5);
-      gl.bindVertexArray(shellMesh.vao);
-      gl.drawElements(gl.TRIANGLES, shellMesh.count, gl.UNSIGNED_SHORT, 0);
+      gl.uniform1f(uGlass.uOpacity, 0.32);
+      gl.bindVertexArray(glassMesh.vao);
+      gl.drawElements(gl.TRIANGLES, glassMesh.count, gl.UNSIGNED_SHORT, 0);
+
+      // Exact authored front view, attached to the same rotatable object.
+      // The procedural housing remains visible around the decal and from
+      // side/back angles, while the reference-facing angle is pixel-perfect.
+      if (referenceTex) {
+        mat4Translation(tmpA, [0, -0.05, 0.46]);
+        mat4Multiply(objM, world, tmpA);
+        gl.useProgram(decalP);
+        gl.uniformMatrix4fv(uDecal.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+        gl.uniform1f(uDecal.uOpacity, 0.94);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, referenceTex);
+        gl.uniform1i(uDecal.uTex, 0);
+        gl.bindVertexArray(decalMesh.vao);
+        gl.drawElements(gl.TRIANGLES, decalMesh.count, gl.UNSIGNED_SHORT, 0);
+      }
     }
 
+    // Break shell: two pieces of the actual chamber silhouette.
     if (broken) {
-      // shattered capsule halves
       const k = easeOut(breakT / 0.25);
       const opacity = 0.55 * (1 - k * 0.7);
       gl.useProgram(glassP);
       gl.uniform3fv(uGlass.uCamPos, camPos);
       gl.uniform3fv(uGlass.uLightDir, GLINT_DIR);
       gl.uniform1f(uGlass.uOpacity, opacity);
-
-      // top half
       mat4Translation(tmpA, [0, 0.34 * k, 0]);
       mat4FromEuler(tmpB, 0.22 * k, 0.3 * k, 0.18 * k);
       mat4Multiply(tmpA, tmpA, tmpB);
@@ -655,8 +796,6 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       gl.uniformMatrix4fv(uGlass.uModel, false, objM);
       gl.bindVertexArray(halfTopMesh.vao);
       gl.drawElements(gl.TRIANGLES, halfTopMesh.count, gl.UNSIGNED_SHORT, 0);
-
-      // bottom half
       mat4Translation(tmpA, [0, -0.3 * k, 0]);
       mat4FromEuler(tmpB, -0.18 * k, -0.26 * k, -0.14 * k);
       mat4Multiply(tmpA, tmpA, tmpB);
@@ -668,7 +807,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     }
 
     if (broken && spillOpacity > 0) {
-      // QR spill
+      gl.depthMask(false);
       gl.useProgram(spillP);
       gl.uniformMatrix4fv(uSpill.uMVP, false, viewProj);
       gl.uniform1f(uSpill.uOpacity, spillOpacity);
@@ -678,11 +817,10 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       gl.bindVertexArray(spillVao);
       gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, SPILL_COUNT);
     }
-
     gl.depthMask(true);
     gl.disable(gl.BLEND);
 
-    // ---- blit the pixelated framebuffer to the screen ----
+    // Pixelated framebuffer blit.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.disable(gl.DEPTH_TEST);
@@ -697,23 +835,17 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     gl.enable(gl.DEPTH_TEST);
   };
 
-  // ---- main loop --------------------------------------------------------
-
   let raf = 0;
   let last = performance.now();
-
   const loop = (now: number) => {
     const dt = Math.min((now - last) / 1000, 0.05);
     last = now;
-    const t = now / 1000;
-    update(dt, t);
+    update(dt, now / 1000);
     advanceGlyphs();
-    render(t);
+    render(now / 1000);
     raf = requestAnimationFrame(loop);
   };
   raf = requestAnimationFrame(loop);
-
-  // ---- dispose ----------------------------------------------------------
 
   return {
     dispose() {
@@ -725,10 +857,10 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
       canvas.removeEventListener('pointerenter', onEnter);
       canvas.removeEventListener('pointerleave', onLeave);
       window.removeEventListener('resize', resize);
-      for (const b of buffers) gl.deleteBuffer(b);
-      for (const v of vaos) gl.deleteVertexArray(v);
-      for (const p of programs) gl.deleteProgram(p);
-      for (const tex of textures) gl.deleteTexture(tex);
+      for (const buffer of buffers) gl.deleteBuffer(buffer);
+      for (const vao of vaos) gl.deleteVertexArray(vao);
+      for (const program of programs) gl.deleteProgram(program);
+      for (const texture of textures) gl.deleteTexture(texture);
       if (fboTex) gl.deleteTexture(fboTex);
       if (fboDepth) gl.deleteRenderbuffer(fboDepth);
       if (fbo) gl.deleteFramebuffer(fbo);

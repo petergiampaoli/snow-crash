@@ -109,6 +109,73 @@ export function buildCylinder(
   };
 }
 
+/**
+ * Low-poly chamfered rectangular prism. The eight-sided perimeter keeps the
+ * industrial pixel-art silhouette while giving the object real 3D sides for
+ * orbiting. UV v=0 is the top ring and v=1 is the bottom ring.
+ */
+export function buildBeveledBox(
+  width: number,
+  height: number,
+  depth: number,
+  bevel = 0.04,
+): MeshData {
+  const hw = width / 2;
+  const hd = depth / 2;
+  const b = Math.min(bevel, hw * 0.45, hd * 0.45);
+  const ring: [number, number][] = [
+    [-hw + b, -hd],
+    [hw - b, -hd],
+    [hw, -hd + b],
+    [hw, hd - b],
+    [hw - b, hd],
+    [-hw + b, hd],
+    [-hw, hd - b],
+    [-hw, -hd + b],
+  ];
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const bottom = -height / 2;
+  const top = height / 2;
+
+  for (const y of [top, bottom]) {
+    for (let i = 0; i < ring.length; i++) {
+      positions.push(ring[i][0], y, ring[i][1]);
+      uvs.push(i / ring.length, y === top ? 0 : 1);
+    }
+  }
+  for (let i = 0; i < ring.length; i++) {
+    const n = (i + 1) % ring.length;
+    const a = i;
+    const btm = n;
+    const c = ring.length + n;
+    const d = ring.length + i;
+    indices.push(a, btm, d, btm, c, d);
+  }
+
+  const topCenter = positions.length / 3;
+  positions.push(0, top, 0);
+  uvs.push(0.5, 0);
+  const bottomCenter = positions.length / 3;
+  positions.push(0, bottom, 0);
+  uvs.push(0.5, 1);
+  for (let i = 0; i < ring.length; i++) {
+    const n = (i + 1) % ring.length;
+    indices.push(topCenter, n, i);
+    indices.push(bottomCenter, ring.length + i, ring.length + n);
+  }
+
+  const pos = new Float32Array(positions);
+  const idx = new Uint16Array(indices);
+  return {
+    positions: pos,
+    normals: computeNormals(pos, idx),
+    uvs: new Float32Array(uvs),
+    indices: idx,
+  };
+}
+
 /** Lat-long sphere, optionally squashed on Y to form a liquid blob. */
 export function buildSphere(
   radius: number,

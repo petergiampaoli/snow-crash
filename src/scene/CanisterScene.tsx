@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createCanisterApp } from './canisterApp';
+import referenceUrl from '../assets/canister.png';
 
 interface CanisterSceneProps {
   onBreak: () => void;
@@ -15,7 +16,6 @@ export default function CanisterScene({ onBreak }: CanisterSceneProps) {
   onBreakRef.current = onBreak;
 
   const [showRef, setShowRef] = useState(false);
-  const [refUrl, setRefUrl] = useState<string | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -27,25 +27,17 @@ export default function CanisterScene({ onBreak }: CanisterSceneProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'i' || e.key === 'I') {
-        setShowRef((s) => {
-          const next = !s;
-          if (next && !refUrl) {
-            import('../assets/canister.png').then((m) => setRefUrl(m.default));
-          }
-          return next;
-        });
+        setShowRef((s) => !s);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [refUrl]);
+  }, []);
 
   return (
     <>
       <canvas ref={canvasRef} className="canister-canvas" />
-      {showRef && refUrl && (
-        <img src={refUrl} className="ref-overlay" alt="reference canister" />
-      )}
+      {showRef && <img src={referenceUrl} className="ref-overlay" alt="reference canister" />}
     </>
   );
 }
