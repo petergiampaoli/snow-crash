@@ -63,6 +63,23 @@ const GREEN_LIGHT: Vec3 = [0.04, 0.95, 0.26];
 const BLACK: Vec3 = [0.004, 0.008, 0.008];
 const NONE: Vec3 = [0, 0, 0];
 
+function hexColor(hex: string): Vec3 {
+  const clean = hex.replace('#', '').padEnd(6, '0').slice(0, 6);
+  return [
+    parseInt(clean.slice(0, 2), 16) / 255,
+    parseInt(clean.slice(2, 4), 16) / 255,
+    parseInt(clean.slice(4, 6), 16) / 255,
+  ];
+}
+
+function mixColor(a: Vec3, b: Vec3, amount: number): Vec3 {
+  return [
+    a[0] + (b[0] - a[0]) * amount,
+    a[1] + (b[1] - a[1]) * amount,
+    a[2] + (b[2] - a[2]) * amount,
+  ];
+}
+
 const GLYPHS =
   'アイウエオカキクケコサシスセソタチツテトナニヌネノ0123456789ABCDEFXZ<>=+*#$%&';
 
@@ -89,6 +106,13 @@ export interface CanisterApp {
 export interface CanisterSettings {
   holdSensitivity: number;
   orbitSensitivity: number;
+  width: number;
+  height: number;
+  length: number;
+  exteriorColor: string;
+  interiorColor: string;
+  lightColor: string;
+  glassShape: 'round' | 'square' | 'triangle' | 'hex';
 }
 
 export function createCanisterApp(
@@ -249,7 +273,14 @@ export function createCanisterApp(
     ]);
   };
 
-  const segments = variant.segmentCount;
+  const shapeSegments = initialSettings.glassShape === 'round'
+    ? variant.segmentCount
+    : initialSettings.glassShape === 'square'
+      ? 4
+      : initialSettings.glassShape === 'triangle'
+        ? 3
+        : 6;
+  const segments = shapeSegments;
   const chamberRadius = (GLASS_W / 2) * variant.chamberScale;
   const goopRadius = (GOOP_W / 2) * variant.chamberScale;
   const goopHeight = GOOP_H * variant.goopFill;
@@ -312,7 +343,7 @@ export function createCanisterApp(
   // The artwork is a cylindrical skin: the front half maps left-to-right,
   // and the back half receives the same texture mirrored. The model beneath
   // supplies the real cylindrical depth and orbitable side surfaces.
-  const skinData = buildCylinder(0.94 * variant.capScale, 3.42, Math.max(32, segments * 4));
+  const skinData = buildCylinder(0.94 * variant.capScale, 3.42, Math.max(32, segments * 4), { caps: true });
   const skinMesh = uploadMesh(skinData, [
     { loc: 0, size: 3, data: skinData.positions },
     { loc: 1, size: 2, data: skinData.uvs },
@@ -688,10 +719,13 @@ export function createCanisterApp(
     // Data-derived overall scale keeps the model recognizable while making
     // each browser profile visibly distinct.
     const s = variant.sizeScale;
+    const sx = s * settings.width;
+    const sy = s * settings.height;
+    const sz = s * settings.length;
     for (let i = 0; i < 4; i++) {
-      world[i] *= s;
-      world[4 + i] *= s;
-      world[8 + i] *= s;
+      world[i] *= sx;
+      world[4 + i] *= sy;
+      world[8 + i] *= sz;
     }
   };
 
@@ -704,10 +738,11 @@ export function createCanisterApp(
     mat4Multiply(objM, world, tmpA);
     gl.uniformMatrix4fv(uSolid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
     gl.uniformMatrix4fv(uSolid.uModel, false, objM);
+    const exteriorColor = hexColor(settings.exteriorColor);
     const baseColor: Vec3 = [
-      part.base[0] * variant.metalTint[0],
-      part.base[1] * variant.metalTint[1],
-      part.base[2] * variant.metalTint[2],
+      part.base[0] * variant.metalTint[0] * (0.35 + exteriorColor[0] * 1.65),
+      part.base[1] * variant.metalTint[1] * (0.35 + exteriorColor[1] * 1.65),
+      part.base[2] * variant.metalTint[2] * (0.35 + exteriorColor[2] * 1.65),
     ];
     const emissiveColor: Vec3 = [
       part.emissive[0] * (0.7 + variant.rimColor[0]),
@@ -744,6 +779,16 @@ export function createCanisterApp(
     mat4LookAt(view, camPos, [0, 0, 0], [0, 1, 0]);
     mat4Multiply(viewProj, proj, view);
     setWorld();
+    const interiorColor = hexColor(settings.interiorColor);
+    const lightColor = hexColor(settings.lightColor);
+    const goopGlow = mixColor(interiorColor, lightColor, 0.62);
+    const glassColor = mixColor(variant.glassColor, hexColor(settings.exteriorColor), 0.2);
+    const rimColor = mixColor(variant.rimColor, lightColor, 0.55);
+    const skinTint: Vec3 = [
+      variant.skinTint[0] * (0.72 + lightColor[0] * 0.28),
+      variant.skinTint[1] * (0.72 + lightColor[1] * 0.28),
+      variant.skinTint[2] * (0.72 + lightColor[2] * 0.28),
+    ];
 
     // Ground shadow.
     gl.enable(gl.BLEND);
@@ -796,8 +841,8 @@ export function createCanisterApp(
       gl.uniform1f(uLiquid.uScroll, scroll * variant.flowSpeed);
       gl.uniform1f(uLiquid.uAgitation, agitation);
       gl.uniform3fv(uLiquid.uCamPos, camPos);
-      gl.uniform3fv(uLiquid.uBodyColor, variant.goopBodyColor);
-      gl.uniform3fv(uLiquid.uGlowColor, variant.goopGlowColor);
+      gl.uniform3fv(uLiquid.uBodyColor, interiorColor);
+      gl.uniform3fv(uLiquid.uGlowColor, goopGlow);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glyphTex);
       gl.uniform1i(uLiquid.uTex, 0);
@@ -828,8 +873,8 @@ export function createCanisterApp(
       gl.uniformMatrix4fv(uGlass.uModel, false, world);
       gl.uniform3fv(uGlass.uCamPos, camPos);
       gl.uniform3fv(uGlass.uLightDir, GLINT_DIR);
-      gl.uniform3fv(uGlass.uGlassColor, variant.glassColor);
-      gl.uniform3fv(uGlass.uRimColor, variant.rimColor);
+      gl.uniform3fv(uGlass.uGlassColor, glassColor);
+      gl.uniform3fv(uGlass.uRimColor, rimColor);
       gl.uniform1f(uGlass.uOpacity, 0.32);
       gl.bindVertexArray(glassMesh.vao);
       gl.drawElements(gl.TRIANGLES, glassMesh.count, gl.UNSIGNED_SHORT, 0);
@@ -842,7 +887,7 @@ export function createCanisterApp(
         gl.useProgram(skinP);
         gl.uniformMatrix4fv(uSkin.uMVP, false, mat4Multiply(mvp, viewProj, objM));
         gl.uniform1f(uSkin.uOpacity, 0.94);
-        gl.uniform3fv(uSkin.uTint, variant.skinTint);
+        gl.uniform3fv(uSkin.uTint, skinTint);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, referenceTex);
         gl.uniform1i(uSkin.uTex, 0);
@@ -858,8 +903,8 @@ export function createCanisterApp(
       gl.useProgram(glassP);
       gl.uniform3fv(uGlass.uCamPos, camPos);
       gl.uniform3fv(uGlass.uLightDir, GLINT_DIR);
-      gl.uniform3fv(uGlass.uGlassColor, variant.glassColor);
-      gl.uniform3fv(uGlass.uRimColor, variant.rimColor);
+      gl.uniform3fv(uGlass.uGlassColor, glassColor);
+      gl.uniform3fv(uGlass.uRimColor, rimColor);
       gl.uniform1f(uGlass.uOpacity, opacity);
       mat4Translation(tmpA, [0, 0.34 * k, 0]);
       mat4FromEuler(tmpB, 0.22 * k, 0.3 * k, 0.18 * k);

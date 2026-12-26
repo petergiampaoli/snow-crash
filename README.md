@@ -33,6 +33,10 @@ faceting, glass tint, rim color, goop palette, fill, drip pattern, and flow
 rate can therefore differ per browser profile without sending or storing the
 underlying values.
 
+The **FORM://MATERIAL** panel provides live controls for length/depth, width,
+height, exterior/interior/light colors, and round/square/triangle/hex glass
+geometry.
+
 ## Details
 
 - Hold time always runs while the pointer is down — spinning does not pause the countdown.

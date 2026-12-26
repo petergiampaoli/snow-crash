@@ -88,12 +88,12 @@ export function buildCylinder(
       const base = positions.length / 3;
       positions.push(0, y, 0);
       normals.push(0, ny, 0);
-      uvs.push(0.5, 0.5);
+      uvs.push(0.5, side === 0 ? 0 : 1);
       for (let j = 0; j <= segs; j++) {
         const theta = (j / segs) * Math.PI * 2;
         positions.push(Math.cos(theta) * radius, y, Math.sin(theta) * radius);
         normals.push(0, ny, 0);
-        uvs.push(0.5 + 0.5 * Math.cos(theta), 0.5 + 0.5 * Math.sin(theta));
+        uvs.push(0.5 + 0.5 * Math.cos(theta), side === 0 ? 0 : 1);
       }
       for (let j = 0; j < segs; j++) {
         indices.push(base, base + 1 + j, base + 1 + j + 1);

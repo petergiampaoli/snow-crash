@@ -12,6 +12,13 @@ interface CanisterSceneProps {
 const DEFAULT_SETTINGS: CanisterSettings = {
   holdSensitivity: 1,
   orbitSensitivity: 1,
+  width: 1,
+  height: 1,
+  length: 1,
+  exteriorColor: '#14251e',
+  interiorColor: '#18d94f',
+  lightColor: '#46ff9b',
+  glassShape: 'round',
 };
 
 /**
