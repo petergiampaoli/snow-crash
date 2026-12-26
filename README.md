@@ -6,7 +6,7 @@ An interactive pixel-art WebGL piece: a rotatable 3D containment canister render
 
 - **Industrial canister** — layered dark metal top and bottom housings, a straight translucent glass chamber, side rails, top block, indicator panel, and pixel sparks.
 - **Virus goop** — opaque neon-green matrix liquid with a flat meniscus and hanging drips; slow hot-wax deformation follows orbit momentum.
-- **Reference fidelity** — the supplied canister artwork is mounted as a pixel-perfect front decal on the 3D model; the physical housing remains visible from side/back orbit angles.
+- **Reference fidelity** — the supplied canister artwork is cropped into a cylindrical skin: the front half maps left-to-right and the back half mirrors it around the real 3D structure.
 - **Pixelated** — the scene renders into a low-res framebuffer (~30% size) and is blitted up with NEAREST filtering, so the whole piece reads as pixel art.
 - Background near-black with a faint blue tint.
 

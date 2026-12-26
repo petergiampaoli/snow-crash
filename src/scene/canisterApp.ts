@@ -13,11 +13,9 @@ import {
   type Quat,
   type Vec3,
 } from '../gl/math';
-import { buildBeveledBox, buildLatheHalf, type MeshData } from '../gl/geometry';
+import { buildBeveledBox, buildCylinder, buildLatheHalf, type MeshData } from '../gl/geometry';
 import { CRACK_Y } from './profileData';
 import {
-  DECAL_FRAG,
-  DECAL_VERT,
   FULL_FRAG,
   FULL_VERT,
   GLASS_FRAG,
@@ -26,6 +24,8 @@ import {
   LIQUID_VERT,
   SHADOW_FRAG,
   SHADOW_VERT,
+  SKIN_FRAG,
+  SKIN_VERT,
   SOLID_FRAG,
   SOLID_VERT,
   SPILL_FRAG,
@@ -40,9 +40,7 @@ import referenceImageUrl from '../assets/canister.png';
 // bright green virus goop visible through the glass.
 const GLASS_W = 1.08;
 const GLASS_H = 2.15;
-const GLASS_D = 0.72;
 const GOOP_W = 0.84;
-const GOOP_D = 0.5;
 const GOOP_H = 1.48;
 const GOOP_Y = -0.15;
 const SPILL_COUNT = 64;
@@ -220,17 +218,9 @@ export function createCanisterApp(
   const uFull = getUniforms(fullP, ['uTex']);
   const shadowP = createProgram(SHADOW_VERT, SHADOW_FRAG);
   const uShadow = getUniforms(shadowP, ['uMVP', 'uScale', 'uAlpha']);
-  const decalP = createProgram(DECAL_VERT, DECAL_FRAG);
-  const uDecal = getUniforms(decalP, ['uMVP', 'uTex', 'uOpacity']);
+  const skinP = createProgram(SKIN_VERT, SKIN_FRAG);
+  const uSkin = getUniforms(skinP, ['uMVP', 'uTex', 'uOpacity']);
 
-  const box = (w: number, h: number, d: number, bevel: number): GpuMesh => {
-    const data = buildBeveledBox(w, h, d, bevel);
-    return uploadMesh(data, [
-      { loc: 0, size: 3, data: data.positions },
-      { loc: 1, size: 3, data: data.normals },
-      { loc: 2, size: 2, data: data.uvs },
-    ]);
-  };
   const solidBox = (w: number, h: number, d: number, bevel: number): GpuMesh => {
     const data = buildBeveledBox(w, h, d, bevel);
     return uploadMesh(data, [
@@ -239,25 +229,41 @@ export function createCanisterApp(
     ]);
   };
 
-  // Main straight glass chamber and opaque goop volume.
-  const glassMesh = solidBox(GLASS_W, GLASS_H, GLASS_D, 0.055);
-  const goopMesh = box(GOOP_W, GOOP_H, GOOP_D, 0.045);
-  const goopTopMesh = box(0.86, 0.16, 0.51, 0.035);
-  const dripLongMesh = box(0.14, 0.72, 0.37, 0.035);
-  const dripLeftMesh = box(0.18, 0.48, 0.4, 0.04);
-  const dripRightMesh = box(0.105, 0.34, 0.3, 0.025);
-  const dripThinMesh = box(0.075, 0.42, 0.25, 0.018);
+  const cylinder = (radius: number, height: number, segments = 16): GpuMesh => {
+    const data = buildCylinder(radius, height, segments, { caps: true });
+    return uploadMesh(data, [
+      { loc: 0, size: 3, data: data.positions },
+      { loc: 1, size: 3, data: data.normals },
+      { loc: 2, size: 2, data: data.uvs },
+    ]);
+  };
+
+  const solidCylinder = (radius: number, height: number, segments = 16): GpuMesh => {
+    const data = buildCylinder(radius, height, segments, { caps: true });
+    return uploadMesh(data, [
+      { loc: 0, size: 3, data: data.positions },
+      { loc: 1, size: 3, data: data.normals },
+    ]);
+  };
+
+  // Main cylindrical glass chamber and opaque goop volume.
+  const glassMesh = solidCylinder(GLASS_W / 2, GLASS_H, 20);
+  const goopMesh = cylinder(GOOP_W / 2, GOOP_H, 20);
+  const goopTopMesh = cylinder(0.43, 0.16, 20);
+  const dripLongMesh = cylinder(0.07, 0.72, 12);
+  const dripLeftMesh = cylinder(0.09, 0.48, 12);
+  const dripRightMesh = cylinder(0.055, 0.34, 12);
+  const dripThinMesh = cylinder(0.04, 0.42, 10);
 
   // Layered industrial housing matching the reference silhouette.
-  const topBandMesh = solidBox(1.68, 0.15, 0.84, 0.035);
-  const topCapMesh = solidBox(1.84, 0.34, 0.82, 0.075);
-  const topCapInsetMesh = solidBox(1.67, 0.1, 0.88, 0.025);
-  const topBlockMesh = solidBox(0.78, 0.25, 0.52, 0.045);
-  const bottomBandMesh = solidBox(1.62, 0.13, 0.86, 0.035);
-  const bottomCapMesh = solidBox(1.8, 0.34, 0.84, 0.075);
-  const bottomFootMesh = solidBox(1.5, 0.14, 0.76, 0.035);
-  const rimMesh = solidBox(1.12, 0.045, 0.76, 0.012);
-  const sideRailMesh = solidBox(0.06, 2.12, 0.075, 0.012);
+  const topBandMesh = solidCylinder(0.84, 0.15, 16);
+  const topCapMesh = solidCylinder(0.92, 0.34, 16);
+  const topCapInsetMesh = solidCylinder(0.835, 0.1, 16);
+  const topBlockMesh = solidCylinder(0.39, 0.25, 12);
+  const bottomBandMesh = solidCylinder(0.81, 0.13, 16);
+  const bottomCapMesh = solidCylinder(0.9, 0.34, 16);
+  const bottomFootMesh = solidCylinder(0.75, 0.14, 16);
+  const rimMesh = solidCylinder(0.56, 0.045, 16);
   const panelMesh = solidBox(0.38, 0.105, 0.025, 0.008);
   const panelDarkMesh = solidBox(0.46, 0.15, 0.03, 0.012);
   const screwMesh = solidBox(0.055, 0.055, 0.025, 0.008);
@@ -294,43 +300,41 @@ export function createCanisterApp(
     { loc: 1, size: 2, data: shadowData.uvs },
   ]);
 
-  // The reference is used as a pixel-perfect front decal. It is processed
-  // into transparency so only the authored canister/glow remains visible;
-  // the decal is attached to the same world transform as the 3D model.
-  const decalData: MeshData = {
-    positions: new Float32Array([-2.6, -2.6, 0, 2.6, -2.6, 0, 2.6, 2.6, 0, -2.6, 2.6, 0]),
-    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
-    uvs: new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]),
-    indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
-  };
-  const decalMesh = uploadMesh(decalData, [
-    { loc: 0, size: 3, data: decalData.positions },
-    { loc: 1, size: 2, data: decalData.uvs },
+  // The artwork is a cylindrical skin: the front half maps left-to-right,
+  // and the back half receives the same texture mirrored. The model beneath
+  // supplies the real cylindrical depth and orbitable side surfaces.
+  const skinData = buildCylinder(0.94, 3.42, 64);
+  const skinMesh = uploadMesh(skinData, [
+    { loc: 0, size: 3, data: skinData.positions },
+    { loc: 1, size: 2, data: skinData.uvs },
   ]);
-  const decalImage = new Image();
-  decalImage.onload = () => {
+  const skinImage = new Image();
+  skinImage.onload = () => {
     const source = document.createElement('canvas');
     source.width = 512;
-    source.height = 512;
+    source.height = 704;
     const ctx = source.getContext('2d');
     if (!ctx) return;
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(decalImage, 0, 0, 512, 512);
-    const pixels = ctx.getImageData(0, 0, 512, 512);
+    // Crop to the authored canister bounds before wrapping. This makes the
+    // reference fill the cylindrical structure instead of shrinking inside
+    // the original square canvas.
+    ctx.drawImage(skinImage, 300, 180, 424, 704, 0, 0, 512, 704);
+    const pixels = ctx.getImageData(0, 0, 512, 704);
     const data = pixels.data;
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i];
       const g = data[i + 1];
       const b = data[i + 2];
       const luminance = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
-      // Reference background is #030409. Keep dark metal/glow, remove the
-      // empty black square around the artwork.
+      // Remove the near-black reference background while retaining dark
+      // metal, green glow, and the pixel shadow around the foot.
       data[i + 3] = Math.round(Math.max(0, Math.min(1, (luminance - 0.018) / 0.075)) * 255);
     }
     ctx.putImageData(pixels, 0, 0);
     referenceTex = canvasTexture(source, gl.NEAREST);
   };
-  decalImage.src = referenceImageUrl;
+  skinImage.src = referenceImageUrl;
 
   const metalParts: CanisterPart[] = [
     { mesh: topBandMesh, offset: [0, 1.08, 0], base: METAL_DARK, emissive: [0.0, 0.08, 0.018], spec: 0.55, shininess: 28, opacity: 1 },
@@ -342,8 +346,6 @@ export function createCanisterApp(
     { mesh: bottomFootMesh, offset: [0, -1.61, 0], base: METAL_DARK, emissive: [0.0, 0.025, 0.01], spec: 0.5, shininess: 28, opacity: 1 },
     { mesh: rimMesh, offset: [0, 0.99, 0], base: BLACK, emissive: GREEN_LIGHT, spec: 0.1, shininess: 10, opacity: 1 },
     { mesh: rimMesh, offset: [0, -1.14, 0], base: BLACK, emissive: GREEN_LIGHT, spec: 0.1, shininess: 10, opacity: 1 },
-    { mesh: sideRailMesh, offset: [-0.56, -0.05, 0.39], base: METAL_DARK, emissive: [0.0, 0.09, 0.025], spec: 0.3, shininess: 20, opacity: 1 },
-    { mesh: sideRailMesh, offset: [0.56, -0.05, 0.39], base: METAL_DARK, emissive: [0.0, 0.09, 0.025], spec: 0.3, shininess: 20, opacity: 1 },
   ];
 
   // Matrix texture for the green goop.
@@ -785,20 +787,19 @@ export function createCanisterApp(
       gl.bindVertexArray(glassMesh.vao);
       gl.drawElements(gl.TRIANGLES, glassMesh.count, gl.UNSIGNED_SHORT, 0);
 
-      // Exact authored front view, attached to the same rotatable object.
-      // The procedural housing remains visible around the decal and from
-      // side/back angles, while the reference-facing angle is pixel-perfect.
+      // Wrapped game-style skin: the reference artwork is carried by a
+      // cylindrical surface and mirrored automatically on the back half.
       if (referenceTex) {
-        mat4Translation(tmpA, [0, -0.05, 0.46]);
+        mat4Translation(tmpA, [0, 0.04, 0]);
         mat4Multiply(objM, world, tmpA);
-        gl.useProgram(decalP);
-        gl.uniformMatrix4fv(uDecal.uMVP, false, mat4Multiply(mvp, viewProj, objM));
-        gl.uniform1f(uDecal.uOpacity, 0.94);
+        gl.useProgram(skinP);
+        gl.uniformMatrix4fv(uSkin.uMVP, false, mat4Multiply(mvp, viewProj, objM));
+        gl.uniform1f(uSkin.uOpacity, 0.94);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, referenceTex);
-        gl.uniform1i(uDecal.uTex, 0);
-        gl.bindVertexArray(decalMesh.vao);
-        gl.drawElements(gl.TRIANGLES, decalMesh.count, gl.UNSIGNED_SHORT, 0);
+        gl.uniform1i(uSkin.uTex, 0);
+        gl.bindVertexArray(skinMesh.vao);
+        gl.drawElements(gl.TRIANGLES, skinMesh.count, gl.UNSIGNED_SHORT, 0);
       }
     }
 

@@ -233,8 +233,8 @@ void main() {
 }
 `;
 
-/** Pixel-art reference decal mounted on the front of the rotatable model. */
-export const DECAL_VERT = `#version 300 es
+/** Pixel-art reference skin wrapped around the rotatable cylinder. */
+export const SKIN_VERT = `#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUV;
 uniform mat4 uMVP;
@@ -245,14 +245,17 @@ void main() {
 }
 `;
 
-export const DECAL_FRAG = `#version 300 es
+export const SKIN_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUV;
 uniform sampler2D uTex;
 uniform float uOpacity;
 out vec4 fragColor;
 void main() {
-  vec4 c = texture(uTex, vUV);
+  // Front half (z>0) receives the artwork left-to-right. The back half
+  // receives the same artwork mirrored, like a wrapped game skin.
+  float imageU = vUV.x < 0.5 ? vUV.x * 2.0 : (1.0 - vUV.x) * 2.0;
+  vec4 c = texture(uTex, vec2(imageU, vUV.y));
   fragColor = vec4(c.rgb, c.a * uOpacity);
 }
 `;
