@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { createCanisterApp, type CanisterApp, type CanisterSettings } from './canisterApp';
+import type { CanisterVariant } from '../probe/variant';
 import referenceUrl from '../assets/canister.png';
 
 interface CanisterSceneProps {
   onBreak: () => void;
   settings?: CanisterSettings;
+  variant: CanisterVariant;
 }
 
 const DEFAULT_SETTINGS: CanisterSettings = {
@@ -16,7 +18,7 @@ const DEFAULT_SETTINGS: CanisterSettings = {
  * Thin React wrapper around the WebGL2 canister scene.
  * Press "I" to toggle a reference-image overlay for visual comparison.
  */
-export default function CanisterScene({ onBreak, settings = DEFAULT_SETTINGS }: CanisterSceneProps) {
+export default function CanisterScene({ onBreak, settings = DEFAULT_SETTINGS, variant }: CanisterSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const appRef = useRef<CanisterApp | null>(null);
   const onBreakRef = useRef(onBreak);
@@ -29,13 +31,13 @@ export default function CanisterScene({ onBreak, settings = DEFAULT_SETTINGS }: 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const app = createCanisterApp(canvas, () => onBreakRef.current(), settingsRef.current);
+    const app = createCanisterApp(canvas, () => onBreakRef.current(), settingsRef.current, variant);
     appRef.current = app;
     return () => {
       app.dispose();
       appRef.current = null;
     };
-  }, []);
+  }, [variant]);
 
   useEffect(() => {
     appRef.current?.setSettings(settings);

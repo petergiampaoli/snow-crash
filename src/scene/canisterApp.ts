@@ -34,6 +34,7 @@ import {
 import { makeTileCanvas } from '../qr/tiles';
 import { HOLD_BREAK_SECONDS } from '../state';
 import referenceImageUrl from '../assets/canister.png';
+import type { CanisterVariant } from '../probe/variant';
 
 // The reference is a layered industrial canister, not a symmetric capsule:
 // straight glass chamber, wide top/bottom housings, a small top block, and
@@ -94,6 +95,7 @@ export function createCanisterApp(
   canvas: HTMLCanvasElement,
   onBreak: () => void,
   initialSettings: CanisterSettings,
+  variant: CanisterVariant,
 ): CanisterApp {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
   if (!gl) throw new Error('WebGL2 is not supported by this browser');
@@ -207,10 +209,11 @@ export function createCanisterApp(
   const liquidP = createProgram(LIQUID_VERT, LIQUID_FRAG);
   const uLiquid = getUniforms(liquidP, [
     'uMVP', 'uModel', 'uTime', 'uScroll', 'uAgitation', 'uCamPos', 'uTex',
+    'uBodyColor', 'uGlowColor',
   ]);
   const glassP = createProgram(GLASS_VERT, GLASS_FRAG);
   const uGlass = getUniforms(glassP, [
-    'uMVP', 'uModel', 'uCamPos', 'uLightDir', 'uOpacity',
+    'uMVP', 'uModel', 'uCamPos', 'uLightDir', 'uGlassColor', 'uRimColor', 'uOpacity',
   ]);
   const spillP = createProgram(SPILL_VERT, SPILL_FRAG);
   const uSpill = getUniforms(spillP, ['uMVP', 'uTex', 'uOpacity']);
@@ -219,7 +222,7 @@ export function createCanisterApp(
   const shadowP = createProgram(SHADOW_VERT, SHADOW_FRAG);
   const uShadow = getUniforms(shadowP, ['uMVP', 'uScale', 'uAlpha']);
   const skinP = createProgram(SKIN_VERT, SKIN_FRAG);
-  const uSkin = getUniforms(skinP, ['uMVP', 'uTex', 'uOpacity']);
+  const uSkin = getUniforms(skinP, ['uMVP', 'uTex', 'uTint', 'uOpacity']);
 
   const solidBox = (w: number, h: number, d: number, bevel: number): GpuMesh => {
     const data = buildBeveledBox(w, h, d, bevel);
@@ -246,24 +249,30 @@ export function createCanisterApp(
     ]);
   };
 
+  const segments = variant.segmentCount;
+  const chamberRadius = (GLASS_W / 2) * variant.chamberScale;
+  const goopRadius = (GOOP_W / 2) * variant.chamberScale;
+  const goopHeight = GOOP_H * variant.goopFill;
+  const goopCenterY = GOOP_Y - GOOP_H / 2 + goopHeight / 2;
+
   // Main cylindrical glass chamber and opaque goop volume.
-  const glassMesh = solidCylinder(GLASS_W / 2, GLASS_H, 20);
-  const goopMesh = cylinder(GOOP_W / 2, GOOP_H, 20);
-  const goopTopMesh = cylinder(0.43, 0.16, 20);
-  const dripLongMesh = cylinder(0.07, 0.72, 12);
-  const dripLeftMesh = cylinder(0.09, 0.48, 12);
-  const dripRightMesh = cylinder(0.055, 0.34, 12);
-  const dripThinMesh = cylinder(0.04, 0.42, 10);
+  const glassMesh = solidCylinder(chamberRadius, GLASS_H, segments);
+  const goopMesh = cylinder(goopRadius, goopHeight, segments);
+  const goopTopMesh = cylinder(goopRadius * 1.02, 0.16, segments);
+  const dripLongMesh = cylinder(0.07, 0.72 * variant.dripScale, Math.max(8, segments - 4));
+  const dripLeftMesh = cylinder(0.09, 0.48 * variant.dripScale, Math.max(8, segments - 4));
+  const dripRightMesh = cylinder(0.055, 0.34 * variant.dripScale, Math.max(8, segments - 4));
+  const dripThinMesh = cylinder(0.04, 0.42 * variant.dripScale, Math.max(8, segments - 6));
 
   // Layered industrial housing matching the reference silhouette.
-  const topBandMesh = solidCylinder(0.84, 0.15, 16);
-  const topCapMesh = solidCylinder(0.92, 0.34, 16);
-  const topCapInsetMesh = solidCylinder(0.835, 0.1, 16);
-  const topBlockMesh = solidCylinder(0.39, 0.25, 12);
-  const bottomBandMesh = solidCylinder(0.81, 0.13, 16);
-  const bottomCapMesh = solidCylinder(0.9, 0.34, 16);
-  const bottomFootMesh = solidCylinder(0.75, 0.14, 16);
-  const rimMesh = solidCylinder(0.56, 0.045, 16);
+  const topBandMesh = solidCylinder(0.84 * variant.capScale, 0.15, segments);
+  const topCapMesh = solidCylinder(0.92 * variant.capScale, 0.34, segments);
+  const topCapInsetMesh = solidCylinder(0.835 * variant.capScale, 0.1, segments);
+  const topBlockMesh = solidCylinder(0.39 * variant.capScale, 0.25, Math.max(8, segments - 4));
+  const bottomBandMesh = solidCylinder(0.81 * variant.capScale, 0.13, segments);
+  const bottomCapMesh = solidCylinder(0.9 * variant.capScale, 0.34, segments);
+  const bottomFootMesh = solidCylinder(0.75 * variant.capScale, 0.14, segments);
+  const rimMesh = solidCylinder(0.56 * variant.chamberScale, 0.045, segments);
   const panelMesh = solidBox(0.38, 0.105, 0.025, 0.008);
   const panelDarkMesh = solidBox(0.46, 0.15, 0.03, 0.012);
   const screwMesh = solidBox(0.055, 0.055, 0.025, 0.008);
@@ -303,17 +312,17 @@ export function createCanisterApp(
   // The artwork is a cylindrical skin: the front half maps left-to-right,
   // and the back half receives the same texture mirrored. The model beneath
   // supplies the real cylindrical depth and orbitable side surfaces.
-  const skinData = buildCylinder(0.94, 3.42, 64);
+  const skinData = buildCylinder(0.94 * variant.capScale, 3.42, Math.max(32, segments * 4));
   const skinMesh = uploadMesh(skinData, [
     { loc: 0, size: 3, data: skinData.positions },
     { loc: 1, size: 2, data: skinData.uvs },
   ]);
   const skinImage = new Image();
   skinImage.onload = () => {
-    const source = document.createElement('canvas');
-    source.width = 512;
-    source.height = 704;
-    const ctx = source.getContext('2d');
+    const front = document.createElement('canvas');
+    front.width = 512;
+    front.height = 704;
+    const ctx = front.getContext('2d');
     if (!ctx) return;
     ctx.imageSmoothingEnabled = false;
     // Crop to the authored canister bounds before wrapping. This makes the
@@ -332,7 +341,23 @@ export function createCanisterApp(
       data[i + 3] = Math.round(Math.max(0, Math.min(1, (luminance - 0.018) / 0.075)) * 255);
     }
     ctx.putImageData(pixels, 0, 0);
-    referenceTex = canvasTexture(source, gl.NEAREST);
+
+    // One continuous atlas: front artwork followed by its exact horizontal
+    // mirror. Both wrap junctions share identical pixels, eliminating the
+    // visible seam that two independently sampled halves can create.
+    const atlas = document.createElement('canvas');
+    atlas.width = 1024;
+    atlas.height = 704;
+    const atlasCtx = atlas.getContext('2d');
+    if (!atlasCtx) return;
+    atlasCtx.imageSmoothingEnabled = false;
+    atlasCtx.drawImage(front, 0, 0);
+    atlasCtx.save();
+    atlasCtx.translate(1024, 0);
+    atlasCtx.scale(-1, 1);
+    atlasCtx.drawImage(front, 0, 0);
+    atlasCtx.restore();
+    referenceTex = canvasTexture(atlas, gl.NEAREST);
   };
   skinImage.src = referenceImageUrl;
 
@@ -660,6 +685,14 @@ export function createCanisterApp(
     mat4Translation(tmpB, shakeP);
     mat4Multiply(tmpA, tmpB, tmpA);
     mat4Multiply(world, world, tmpA);
+    // Data-derived overall scale keeps the model recognizable while making
+    // each browser profile visibly distinct.
+    const s = variant.sizeScale;
+    for (let i = 0; i < 4; i++) {
+      world[i] *= s;
+      world[4 + i] *= s;
+      world[8 + i] *= s;
+    }
   };
 
   const drawSolid = (part: CanisterPart, localOffset = part.offset, localRotation: Vec3 | null = null) => {
@@ -671,8 +704,18 @@ export function createCanisterApp(
     mat4Multiply(objM, world, tmpA);
     gl.uniformMatrix4fv(uSolid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
     gl.uniformMatrix4fv(uSolid.uModel, false, objM);
-    gl.uniform3fv(uSolid.uBaseColor, part.base);
-    gl.uniform3fv(uSolid.uEmissive, part.emissive);
+    const baseColor: Vec3 = [
+      part.base[0] * variant.metalTint[0],
+      part.base[1] * variant.metalTint[1],
+      part.base[2] * variant.metalTint[2],
+    ];
+    const emissiveColor: Vec3 = [
+      part.emissive[0] * (0.7 + variant.rimColor[0]),
+      part.emissive[1] * (0.7 + variant.rimColor[1]),
+      part.emissive[2] * (0.7 + variant.rimColor[2]),
+    ];
+    gl.uniform3fv(uSolid.uBaseColor, baseColor);
+    gl.uniform3fv(uSolid.uEmissive, emissiveColor);
     gl.uniform1f(uSolid.uSpecStrength, part.spec);
     gl.uniform1f(uSolid.uShininess, part.shininess);
     gl.uniform1f(uSolid.uOpacity, part.opacity);
@@ -750,9 +793,11 @@ export function createCanisterApp(
       gl.uniformMatrix4fv(uLiquid.uMVP, false, mat4Multiply(mvp, viewProj, objM));
       gl.uniformMatrix4fv(uLiquid.uModel, false, objM);
       gl.uniform1f(uLiquid.uTime, time);
-      gl.uniform1f(uLiquid.uScroll, scroll);
+      gl.uniform1f(uLiquid.uScroll, scroll * variant.flowSpeed);
       gl.uniform1f(uLiquid.uAgitation, agitation);
       gl.uniform3fv(uLiquid.uCamPos, camPos);
+      gl.uniform3fv(uLiquid.uBodyColor, variant.goopBodyColor);
+      gl.uniform3fv(uLiquid.uGlowColor, variant.goopGlowColor);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glyphTex);
       gl.uniform1i(uLiquid.uTex, 0);
@@ -765,12 +810,12 @@ export function createCanisterApp(
         gl.bindVertexArray(mesh.vao);
         gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
       };
-      drawLiquid(goopMesh, [0, GOOP_Y, 0]);
-      drawLiquid(goopTopMesh, [0, 0.64, 0]);
-      drawLiquid(dripLeftMesh, [-0.25, 0.54, 0.02]);
-      drawLiquid(dripLongMesh, [-0.08, 0.38, 0.04]);
-      drawLiquid(dripRightMesh, [0.16, 0.57, 0.0]);
-      drawLiquid(dripThinMesh, [0.29, 0.49, 0.07]);
+      drawLiquid(goopMesh, [0, goopCenterY, 0]);
+      drawLiquid(goopTopMesh, [0, goopCenterY + goopHeight / 2, 0]);
+      if (variant.dripMask[0]) drawLiquid(dripLeftMesh, [-0.25, 0.54, 0.02]);
+      if (variant.dripMask[1]) drawLiquid(dripLongMesh, [-0.08, 0.38, 0.04]);
+      if (variant.dripMask[2]) drawLiquid(dripRightMesh, [0.16, 0.57, 0.0]);
+      if (variant.dripMask[3]) drawLiquid(dripThinMesh, [0.29, 0.49, 0.07]);
     }
 
     // Glass is the only translucent part of the canister.
@@ -783,6 +828,8 @@ export function createCanisterApp(
       gl.uniformMatrix4fv(uGlass.uModel, false, world);
       gl.uniform3fv(uGlass.uCamPos, camPos);
       gl.uniform3fv(uGlass.uLightDir, GLINT_DIR);
+      gl.uniform3fv(uGlass.uGlassColor, variant.glassColor);
+      gl.uniform3fv(uGlass.uRimColor, variant.rimColor);
       gl.uniform1f(uGlass.uOpacity, 0.32);
       gl.bindVertexArray(glassMesh.vao);
       gl.drawElements(gl.TRIANGLES, glassMesh.count, gl.UNSIGNED_SHORT, 0);
@@ -795,6 +842,7 @@ export function createCanisterApp(
         gl.useProgram(skinP);
         gl.uniformMatrix4fv(uSkin.uMVP, false, mat4Multiply(mvp, viewProj, objM));
         gl.uniform1f(uSkin.uOpacity, 0.94);
+        gl.uniform3fv(uSkin.uTint, variant.skinTint);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, referenceTex);
         gl.uniform1i(uSkin.uTex, 0);
@@ -810,6 +858,8 @@ export function createCanisterApp(
       gl.useProgram(glassP);
       gl.uniform3fv(uGlass.uCamPos, camPos);
       gl.uniform3fv(uGlass.uLightDir, GLINT_DIR);
+      gl.uniform3fv(uGlass.uGlassColor, variant.glassColor);
+      gl.uniform3fv(uGlass.uRimColor, variant.rimColor);
       gl.uniform1f(uGlass.uOpacity, opacity);
       mat4Translation(tmpA, [0, 0.34 * k, 0]);
       mat4FromEuler(tmpB, 0.22 * k, 0.3 * k, 0.18 * k);

@@ -28,6 +28,11 @@ browser-exposed values locally only, makes no requests, and never asks for
 permissions. Press **D** to hide/show it; use **FULL DUMP** for the extended
 same-origin enumeration.
 
+The canister derives a bounded visual seed from the local enumeration. Size,
+faceting, glass tint, rim color, goop palette, fill, drip pattern, and flow
+rate can therefore differ per browser profile without sending or storing the
+underlying values.
+
 ## Details
 
 - Hold time always runs while the pointer is down — spinning does not pause the countdown.

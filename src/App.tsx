@@ -4,6 +4,8 @@ import type { Phase } from './state';
 import CanisterScene from './scene/CanisterScene';
 import QRFlood from './flood/QRFlood';
 import SystemDirectory from './probe/SystemDirectory';
+import { collectAsync, collectCurated } from './probe/collectors';
+import { deriveCanisterVariant } from './probe/variant';
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
@@ -26,12 +28,29 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>('idle');
+  const [variant, setVariant] = useState(() => deriveCanisterVariant(collectCurated()));
   const timer = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (timer.current !== null) window.clearTimeout(timer.current);
     };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const curated = collectCurated();
+    collectAsync().then((asyncGroups) => {
+      if (!active) return;
+      const asyncGroup = {
+        id: 'async-variant-input',
+        title: 'ASYNC VARIANT INPUT',
+        rows: Object.entries(asyncGroups).flatMap(([group, rows]) =>
+          rows.map((item) => ({ label: `${group}.${item.label}`, value: item.value }))),
+      };
+      setVariant(deriveCanisterVariant([...curated, asyncGroup]));
+    });
+    return () => { active = false; };
   }, []);
 
   const handleBreak = () => {
@@ -43,7 +62,7 @@ export default function App() {
     <ErrorBoundary>
       <div className="app">
         <div className="stage">
-          {phase !== 'flood' && <CanisterScene onBreak={handleBreak} />}
+          {phase !== 'flood' && <CanisterScene key={variant.seed} onBreak={handleBreak} variant={variant} />}
         </div>
         {phase !== 'flood' && <SystemDirectory />}
         {phase === 'idle' && (

@@ -76,6 +76,8 @@ uniform float uTime;
 uniform float uScroll;
 uniform float uAgitation;
 uniform vec3 uCamPos;
+uniform vec3 uBodyColor;
+uniform vec3 uGlowColor;
 out vec4 fragColor;
 float hash(float n) { return fract(sin(n) * 43758.5453123); }
 void main() {
@@ -96,8 +98,8 @@ void main() {
 
   // dense bright green liquid mass
   float lum = max(max(r, g), b);
-  vec3 body = vec3(0.0, 0.42, 0.09);
-  vec3 glow = vec3(0.08, 1.0, 0.16);
+  vec3 body = uBodyColor;
+  vec3 glow = uGlowColor;
   vec3 col = mix(body, glow, min(lum * 1.3, 1.0));
 
   // vertical distribution: dimmer at the meniscus, brightest low, with a
@@ -141,6 +143,8 @@ in vec3 vNormal;
 in vec3 vWorldPos;
 uniform vec3 uCamPos;
 uniform vec3 uLightDir;
+uniform vec3 uGlassColor;
+uniform vec3 uRimColor;
 uniform float uOpacity;
 out vec4 fragColor;
 void main() {
@@ -155,7 +159,7 @@ void main() {
   // glass is clearly translucent: visible tint at the center, brighter rim
   float alpha = clamp(uOpacity * (0.55 + fres * 1.8), 0.08, 0.95);
   // dark green glass shell with cyan rim highlights
-  vec3 col = mix(vec3(0.015, 0.10, 0.06), vec3(0.13, 0.97, 0.92), glint);
+  vec3 col = mix(uGlassColor, uRimColor, glint);
   fragColor = vec4(col, alpha);
 }
 `;
@@ -182,10 +186,11 @@ precision highp float;
 in vec2 vUV;
 uniform sampler2D uTex;
 uniform float uOpacity;
+uniform vec3 uTint;
 out vec4 fragColor;
 void main() {
   vec4 c = texture(uTex, vUV);
-  fragColor = vec4(c.rgb, c.a * uOpacity);
+  fragColor = vec4(c.rgb * uTint, c.a * uOpacity);
 }
 `;
 
@@ -252,10 +257,9 @@ uniform sampler2D uTex;
 uniform float uOpacity;
 out vec4 fragColor;
 void main() {
-  // Front half (z>0) receives the artwork left-to-right. The back half
-  // receives the same artwork mirrored, like a wrapped game skin.
-  float imageU = vUV.x < 0.5 ? vUV.x * 2.0 : (1.0 - vUV.x) * 2.0;
-  vec4 c = texture(uTex, vec2(imageU, vUV.y));
+  // The texture is a single continuous [front | mirrored-back] atlas.
+  // Sampling the atlas directly avoids a seam at either half junction.
+  vec4 c = texture(uTex, vUV);
   fragColor = vec4(c.rgb, c.a * uOpacity);
 }
 `;
