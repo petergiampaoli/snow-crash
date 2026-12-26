@@ -23,6 +23,11 @@ There is no exit button and no countdown. To stop the piece, close the tab or na
 
 Press **I** to toggle the source reference image as a visual alignment overlay.
 
+The **SYS://CACHE** directory opens by default in the upper-right. It reads
+browser-exposed values locally only, makes no requests, and never asks for
+permissions. Press **D** to hide/show it; use **FULL DUMP** for the extended
+same-origin enumeration.
+
 ## Details
 
 - Hold time always runs while the pointer is down — spinning does not pause the countdown.

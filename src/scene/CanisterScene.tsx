@@ -4,14 +4,19 @@ import referenceUrl from '../assets/canister.png';
 
 interface CanisterSceneProps {
   onBreak: () => void;
-  settings: CanisterSettings;
+  settings?: CanisterSettings;
 }
+
+const DEFAULT_SETTINGS: CanisterSettings = {
+  holdSensitivity: 1,
+  orbitSensitivity: 1,
+};
 
 /**
  * Thin React wrapper around the WebGL2 canister scene.
  * Press "I" to toggle a reference-image overlay for visual comparison.
  */
-export default function CanisterScene({ onBreak, settings }: CanisterSceneProps) {
+export default function CanisterScene({ onBreak, settings = DEFAULT_SETTINGS }: CanisterSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const appRef = useRef<CanisterApp | null>(null);
   const onBreakRef = useRef(onBreak);
