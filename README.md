@@ -13,8 +13,9 @@ An interactive pixel-art WebGL piece: a rotatable 3D containment canister render
 ## Interaction
 
 - **Hold the canister** — pressure builds invisibly; the vial shakes harder.
-- **Drag while holding** — spin the canister in 3D; it keeps floating with inertia.
+- **Drag while holding** — directly orbit the canister in 3D; release springs it back to the idle pose.
 - **Fully rotatable** — orbit around the complete 3D object with drag; the reference-facing view preserves the supplied artwork exactly.
+- **Tuning panel** — adjust hold and orbit sensitivity live. Releasing the pointer smoothly returns the canister to its 15° idle pose.
 - **6.66 seconds of uninterrupted hold** — the canister cracks like an egg into two pieces and spills QR codes.
 - The spill becomes a **full-screen wall of black-and-white QR codes, 50 across, scrolling forever**.
 

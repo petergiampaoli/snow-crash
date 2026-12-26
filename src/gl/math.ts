@@ -176,6 +176,20 @@ export function quatFromAxisAngle(out: Quat, axis: Vec3, angle: number): Quat {
   return out;
 }
 
+/** Quaternion equivalent of mat4FromEuler, using X/Y/Z orbit angles. */
+export function quatFromEuler(out: Quat, x: number, y: number, z: number): Quat {
+  const qx: Quat = [0, 0, 0, 1];
+  const qy: Quat = [0, 0, 0, 1];
+  const qz: Quat = [0, 0, 0, 1];
+  const xy: Quat = [0, 0, 0, 1];
+  quatFromAxisAngle(qx, [1, 0, 0], x);
+  quatFromAxisAngle(qy, [0, 1, 0], y);
+  quatFromAxisAngle(qz, [0, 0, 1], z);
+  quatMultiply(xy, qy, qx);
+  quatMultiply(out, qz, xy);
+  return quatNormalize(out);
+}
+
 export function quatNormalize(q: Quat): Quat {
   const l = Math.hypot(q[0], q[1], q[2], q[3]);
   if (l > 0) {

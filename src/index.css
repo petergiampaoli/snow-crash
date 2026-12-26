@@ -31,6 +31,60 @@ body {
   cursor: default;
 }
 
+.tuning-panel {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  z-index: 4;
+  width: 238px;
+  padding: 14px 15px 12px;
+  color: #b6ffd0;
+  background: rgba(2, 12, 9, 0.82);
+  border: 1px solid rgba(54, 255, 147, 0.45);
+  box-shadow: 0 0 18px rgba(0, 255, 107, 0.12), inset 0 0 14px rgba(0, 255, 107, 0.06);
+  font: 10px/1.35 'Courier New', Courier, monospace;
+  letter-spacing: 0.08em;
+  pointer-events: auto;
+  backdrop-filter: blur(3px);
+}
+
+.tuning-title {
+  margin-bottom: 12px;
+  color: #48ff9a;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+}
+
+.tuning-control {
+  display: block;
+  margin: 10px 0;
+}
+
+.tuning-control span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tuning-control b {
+  color: #f0fff2;
+  font-weight: normal;
+}
+
+.tuning-control input {
+  display: block;
+  width: 100%;
+  margin-top: 7px;
+  accent-color: #42ff98;
+  cursor: ew-resize;
+}
+
+.tuning-note {
+  margin-top: 12px;
+  color: rgba(182, 255, 208, 0.62);
+  font-size: 9px;
+}
+
 .canister-canvas {
   position: absolute;
   inset: 0;

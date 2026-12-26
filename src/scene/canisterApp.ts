@@ -6,6 +6,7 @@ import {
   mat4Perspective,
   mat4Translation,
   quatFromAxisAngle,
+  quatFromEuler,
   quatMultiply,
   quatNormalize,
   quatRotateVector,
@@ -50,6 +51,8 @@ const CAM_Y = -0.04;
 const CAM_Z = 6.35;
 const FOV = (40 * Math.PI) / 180;
 const IDLE_AXIAL = 0.06;
+const DEFAULT_TILT = (15 * Math.PI) / 180;
+const RETURN_SPEED = 5.5;
 const PIXEL_MIN_W = 256;
 
 const GLINT_DIR: Vec3 = [0.55, 0.5, 0.15];
@@ -80,10 +83,20 @@ interface CanisterPart {
 }
 
 export interface CanisterApp {
+  setSettings: (next: CanisterSettings) => void;
   dispose: () => void;
 }
 
-export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void): CanisterApp {
+export interface CanisterSettings {
+  holdSensitivity: number;
+  orbitSensitivity: number;
+}
+
+export function createCanisterApp(
+  canvas: HTMLCanvasElement,
+  onBreak: () => void,
+  initialSettings: CanisterSettings,
+): CanisterApp {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
   if (!gl) throw new Error('WebGL2 is not supported by this browser');
 
@@ -459,7 +472,11 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
   // ---- interaction / physics -------------------------------------------
   const spinQuat: Quat = [0, 0, 0, 1];
-  const omega: Vec3 = [0, 0, 0];
+  const baseQuat: Quat = [0, 0, 0, 1];
+  const axialQuat: Quat = [0, 0, 0, 1];
+  const orbitQuat: Quat = [0, 0, 0, 1];
+  const orbitAngles: Vec3 = [0, 0, 0];
+  const orbitVelocity: Vec3 = [0, 0, 0];
   const bob: Vec3 = [0, 0, 0];
   const shakeP: Vec3 = [0, 0, 0];
   const shakeR: Vec3 = [0, 0, 0];
@@ -481,6 +498,9 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   let agitation = 0;
   let lastX = 0;
   let lastY = 0;
+  let settings = { ...initialSettings };
+
+  quatFromAxisAngle(baseQuat, [0, 0, 1], DEFAULT_TILT);
 
   const easeOut = (x: number) => 1 - Math.pow(1 - Math.min(Math.max(x, 0), 1), 3);
 
@@ -498,10 +518,16 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     const dy = event.clientY - lastY;
     lastX = event.clientX;
     lastY = event.clientY;
-    const sensitivity = 0.02;
-    omega[0] += -dy * sensitivity;
-    omega[1] += dx * sensitivity;
-    omega[2] += dx * dy * sensitivity * 0.02;
+    const sensitivity = settings.orbitSensitivity;
+    // Direct orbit mapping is predictable: horizontal drag yaws, vertical
+    // drag pitches, and diagonal motion adds a small roll. No free-running
+    // inertia is applied to the object after release.
+    orbitAngles[0] += -dy * 0.008 * sensitivity;
+    orbitAngles[1] += dx * 0.008 * sensitivity;
+    orbitAngles[2] += (dx - dy) * 0.0012 * sensitivity;
+    orbitVelocity[0] += -dy * 0.006 * sensitivity;
+    orbitVelocity[1] += dx * 0.006 * sensitivity;
+    orbitVelocity[2] += (dx - dy) * 0.0008 * sensitivity;
   };
   const onUp = (event: PointerEvent) => {
     if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
@@ -538,28 +564,22 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   const liquidLocal = new Float32Array(16);
 
   const update = (dt: number, time: number) => {
-    const damp = Math.exp(-dt * 0.9);
-    omega[0] *= damp;
-    omega[1] *= damp;
-    omega[2] *= damp;
-    const speed = Math.hypot(omega[0], omega[1], omega[2]);
-    if (speed > 1e-5) {
-      quatFromAxisAngle(tmpQ, [omega[0] / speed, omega[1] / speed, omega[2] / speed], speed * dt);
-      const next: Quat = [0, 0, 0, 1];
-      quatMultiply(next, tmpQ, spinQuat);
-      spinQuat[0] = next[0];
-      spinQuat[1] = next[1];
-      spinQuat[2] = next[2];
-      spinQuat[3] = next[3];
-      quatNormalize(spinQuat);
+    const returnLerp = 1 - Math.exp(-RETURN_SPEED * dt);
+    if (!held) {
+      orbitAngles[0] *= 1 - returnLerp;
+      orbitAngles[1] *= 1 - returnLerp;
+      orbitAngles[2] *= 1 - returnLerp;
     }
-    quatFromAxisAngle(tmpQ, [0, 1, 0], IDLE_AXIAL * dt);
-    const idleNext: Quat = [0, 0, 0, 1];
-    quatMultiply(idleNext, spinQuat, tmpQ);
-    spinQuat[0] = idleNext[0];
-    spinQuat[1] = idleNext[1];
-    spinQuat[2] = idleNext[2];
-    spinQuat[3] = idleNext[3];
+    const velocityDamp = Math.exp(-dt * 12);
+    orbitVelocity[0] *= velocityDamp;
+    orbitVelocity[1] *= velocityDamp;
+    orbitVelocity[2] *= velocityDamp;
+    const speed = Math.hypot(orbitVelocity[0], orbitVelocity[1], orbitVelocity[2]);
+
+    quatFromEuler(orbitQuat, orbitAngles[0], orbitAngles[1], orbitAngles[2]);
+    quatFromAxisAngle(axialQuat, [0, 1, 0], time * IDLE_AXIAL);
+    quatMultiply(tmpQ, baseQuat, axialQuat);
+    quatMultiply(spinQuat, orbitQuat, tmpQ);
     quatNormalize(spinQuat);
     bob[1] = broken ? 0 : Math.sin(time * 0.7) * 0.045;
 
@@ -569,7 +589,7 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
     inverseSpin[1] = -spinQuat[1];
     inverseSpin[2] = -spinQuat[2];
     inverseSpin[3] = spinQuat[3];
-    quatRotateVector(localOmega, inverseSpin, omega);
+    quatRotateVector(localOmega, inverseSpin, orbitVelocity);
     const targetX = Math.max(-0.06, Math.min(0.06, localOmega[1] * 0.018));
     const targetZ = Math.max(-0.06, Math.min(0.06, -localOmega[0] * 0.018));
     const waxLerp = Math.min(1, dt * 2.6);
@@ -582,7 +602,9 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
 
     if (held && !broken) {
       holdTime += dt;
-      pressure = Math.min(1, holdTime / HOLD_BREAK_SECONDS);
+      // The breach remains fixed at 6.66 seconds; the control changes how
+      // quickly pressure/shake responds during that hold.
+      pressure = Math.min(1, (holdTime / HOLD_BREAK_SECONDS) * settings.holdSensitivity);
       if (holdTime >= HOLD_BREAK_SECONDS) {
         broken = true;
         breakT = 0;
@@ -848,6 +870,9 @@ export function createCanisterApp(canvas: HTMLCanvasElement, onBreak: () => void
   raf = requestAnimationFrame(loop);
 
   return {
+    setSettings(next: CanisterSettings) {
+      settings = { ...next };
+    },
     dispose() {
       cancelAnimationFrame(raf);
       canvas.removeEventListener('pointerdown', onDown);
